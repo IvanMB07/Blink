@@ -81,6 +81,7 @@ enum Control {
     Cancel,
     Link,
     HotkeyField,
+    Startup,
 }
 
 struct SettingsState {
@@ -92,6 +93,8 @@ struct SettingsState {
     hotkey: Hotkey,
     hotkey_capture: bool,
     hotkey_message: Option<&'static str>,
+    startup_on: bool,
+    startup_message: Option<&'static str>,
 }
 
 impl Default for SettingsState {
@@ -105,6 +108,8 @@ impl Default for SettingsState {
             hotkey: Hotkey::DEFAULT,
             hotkey_capture: false,
             hotkey_message: None,
+            startup_on: false,
+            startup_message: None,
         }
     }
 }
@@ -257,6 +262,11 @@ pub fn reset_on_show() {
         st.scroll = 0;
         st.hover_row = None;
         st.hover_control = None;
+        if st.settings_open {
+            st.settings.startup_on = crate::startup::is_enabled();
+            st.settings.hotkey = crate::panel::active_hotkey();
+            st.settings.hotkey_capture = false;
+        }
     });
 }
 
@@ -275,6 +285,8 @@ fn refresh_settings(st: &mut State) {
     st.settings.hotkey = crate::panel::active_hotkey();
     st.settings.hotkey_capture = false;
     st.settings.hotkey_message = None;
+    st.settings.startup_on = crate::startup::is_enabled();
+    st.settings.startup_message = None;
 }
 
 pub fn open_settings() {
@@ -482,6 +494,9 @@ struct SettingsGeom {
     hotkey_field: RECT,
     hotkey_msg: RECT,
     inicio_label_y: i32,
+    startup_row: RECT,
+    startup_toggle: RECT,
+    startup_msg: RECT,
 }
 
 fn settings_geom(lw: i32, s: &SettingsState) -> SettingsGeom {
@@ -505,8 +520,8 @@ fn settings_geom(lw: i32, s: &SettingsState) -> SettingsGeom {
                 buttons_top + 28,
             )),
             cancel: None,
-            link: rect(left, link_top, left + 190, link_top + 16),
-            status: rect(left + 190, link_top, right, link_top + 16),
+            link: rect(left, link_top, left + 190, link_top + 20),
+            status: rect(left + 190, link_top, right, link_top + 20),
         }
     } else {
         let field = rect(left, top, right - 84, top + 36);
@@ -514,7 +529,7 @@ fn settings_geom(lw: i32, s: &SettingsState) -> SettingsGeom {
         let link_top = top + 36 + 8;
         let cancel = s
             .token_editing
-            .then(|| rect(right - 62, link_top, right, link_top + 16));
+            .then(|| rect(right - 62, link_top, right, link_top + 20));
         let status_right = if s.token_editing { right - 70 } else { right };
         AccountGeom {
             field: Some(field),
@@ -523,12 +538,12 @@ fn settings_geom(lw: i32, s: &SettingsState) -> SettingsGeom {
             replace: None,
             delete: None,
             cancel,
-            link: rect(left, link_top, left + 190, link_top + 16),
+            link: rect(left, link_top, left + 190, link_top + 20),
             status: rect(
                 left + 190,
                 link_top,
                 status_right.max(left + 190),
-                link_top + 16,
+                link_top + 20,
             ),
         }
     };
@@ -541,6 +556,14 @@ fn settings_geom(lw: i32, s: &SettingsState) -> SettingsGeom {
     let hotkey_field = rect(left, atajo_label_y + 20, right, atajo_label_y + 56);
     let hotkey_msg = rect(left, atajo_label_y + 62, right, atajo_label_y + 78);
     let inicio_label_y = atajo_label_y + 92;
+    let startup_row = rect(left, inicio_label_y + 20, right, inicio_label_y + 56);
+    let startup_toggle = rect(
+        right - 38,
+        startup_row.top + 8,
+        right,
+        startup_row.top + 8 + 20,
+    );
+    let startup_msg = rect(left, inicio_label_y + 60, right, inicio_label_y + 76);
     SettingsGeom {
         back: rect(18, 10, 86, 44),
         account_label_y,
@@ -549,6 +572,9 @@ fn settings_geom(lw: i32, s: &SettingsState) -> SettingsGeom {
         hotkey_field,
         hotkey_msg,
         inicio_label_y,
+        startup_row,
+        startup_toggle,
+        startup_msg,
     }
 }
 
@@ -747,6 +773,47 @@ unsafe fn draw_settings(p: &Painter, st: &State, w: i32, h: i32) {
         );
     }
     draw_section_label(p, "INICIO", lw, g.inicio_label_y);
+    if hover == Some(Control::Startup) {
+        p.round(
+            p.r(rect(12, g.startup_row.top, lw - 12, g.startup_row.bottom)),
+            p.s(8),
+            SURFACE,
+            SURFACE,
+        );
+    }
+    let row = p.r(g.startup_row);
+    p.text(
+        "Arrancar con Windows",
+        rect(row.left, row.top, row.right - p.s(50), row.bottom),
+        TEXT,
+        13,
+        false,
+        DT_LEFT | DT_VCENTER,
+    );
+    let toggle = g.startup_toggle;
+    let track = if st.settings.startup_on {
+        ACCENT
+    } else {
+        BORDER
+    };
+    p.round(p.r(toggle), p.s(10), track, track);
+    let cy = (toggle.top + toggle.bottom) / 2;
+    let cx = if st.settings.startup_on {
+        toggle.right - 10
+    } else {
+        toggle.left + 10
+    };
+    p.circle(p.s(cx), p.s(cy), p.s(7), Some(TEXT), TEXT);
+    if let Some(msg) = st.settings.startup_message {
+        p.text(
+            msg,
+            p.r(g.startup_msg),
+            ACCENT,
+            12,
+            false,
+            DT_LEFT | DT_VCENTER,
+        );
+    }
 }
 
 unsafe fn draw(p: &Painter, st: &State, w: i32, h: i32) {
@@ -1177,6 +1244,14 @@ pub fn on_click(hwnd: HWND, x: i32, y: i32) {
                     st.settings.hotkey_message = None;
                     start_capture = true;
                 }
+                Some(Control::Startup) => {
+                    st.settings.token_focus = false;
+                    let target = !st.settings.startup_on;
+                    let ok = crate::startup::set_enabled(target);
+                    st.settings.startup_on = crate::startup::is_enabled();
+                    st.settings.startup_message =
+                        if ok { None } else { Some("No se pudo cambiar") };
+                }
                 _ => {
                     st.settings.token_focus = false;
                 }
@@ -1243,6 +1318,8 @@ fn settings_control(g: &SettingsGeom, lx: i32, ly: i32) -> Option<Control> {
         Some(Control::Link)
     } else if point_in(g.hotkey_field, lx, ly) {
         Some(Control::HotkeyField)
+    } else if point_in(g.startup_row, lx, ly) {
+        Some(Control::Startup)
     } else {
         None
     }

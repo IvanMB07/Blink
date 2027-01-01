@@ -16,6 +16,8 @@ mod icon;
 #[cfg(windows)]
 mod panel;
 #[cfg(windows)]
+mod startup;
+#[cfg(windows)]
 mod tray;
 #[cfg(windows)]
 mod util;
