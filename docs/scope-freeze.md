@@ -1,7 +1,7 @@
 # Scope Freeze Proposal — Blink v1
 
-**Date:** 2027-01-01  
-**Status:** Proposal awaiting Ivan's approval  
+**Date:** 2027-01-01
+**Status:** Proposal awaiting Ivan's approval
 **Basis:** docs/PROJECT-SPECIFICATION.md (Draft 0.2), docs/ROADMAP.md, docs/DECISIONS.md, docs/OPENBOARD.md
 
 ## 1. Inconsistencies and scope creep identified
@@ -36,19 +36,16 @@
 
 ## 2. Proposed final v1 scope wording
 
-> **Blink es un widget de bandeja residente para Windows que muestra una panelíble popover con Today y Upcoming views, quick add, y acciones complet/pospone/abrir en Todoist.**  
-> **No incluye ventana completa, calendario, navegación de proyectos, eliminación de tareas, filtros por etiqueta, múltiples cuentas, OAuth, ni base de datos local compitiendo con Todoist.**  
-> **El panel sigue el lenguaje visual de JustNotes: esquemas oscuros y claros de la misma familia, sin uso de color para comunicar estado priority salvo el acento naranja incidental.**
+> "Blink v1 is a resident Windows tray widget that opens a small popover panel with Today and Upcoming views, quick add, and three task actions: complete, postpone to tomorrow, and open in Todoist. It does not include a full window, a calendar, project navigation, task deletion, label filters, multiple accounts, OAuth, or a local database competing with Todoist as the source of truth. The panel follows the JustNotes visual language in dark and light themes, with a single orange accent used sparingly; task priority is visible without relying on colour alone."
 
 ## 3. Items that remain open decisions (pending Ivan)
-- D6: Confirmación del hotkey por defecto
-- D3: Elección del framework UI (Slint vs.native Windows) en Phase F1
-- D7: Formato de packaging y licencia en Phase F7
-- D4: Validación de autenticación en Phase F1
+- D6: Confirmation of default hotkey
+- D3: UI framework choice (Slint vs. native Windows) in Phase F1
+- D7: Packaging format and license in Phase F7
+- D4: Authentication validation in Phase F1
 
 ## 4. Recommendation
 The scope freeze wording above should be approved. It formalizes what is already implicitly agreed upon in the specification and roadmap, without introducing new restrictions. No features need to be removed — only confirmed as out of scope.
 
 ---
-
-*Propuesta presentada en la fase F0. Aprobar para pasar a F1 (Technical spike).*
+*Proposal presented in F0 phase. Approve to proceed to F1 (Technical spike).*

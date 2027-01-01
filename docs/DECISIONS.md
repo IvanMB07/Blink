@@ -56,12 +56,12 @@ closed here when it has been validated, not merely preferred.
 
 - **Status:** Open (Phase F0).
 - Evaluated options:
-  - **Ctrl+Alt+B**: Bajo conflicto, mnemónico (B = Blink), no choca con el lanzador Alt+Space de Ivan.
-  - **Ctrl+Shift+B**: Conflicto medio con VS Code (barra lateral).
-  - **Ctrl+Alt+Space**: Alto conflicto — Ivan usa Alt+Space como lanzador de aplicaciones.
-  - **Win+Shift+B**: Comando nativo de Windows para soluciones de display, muestra notificación.
-- **Recomendación:** **Ctrl+Alt+B** — es mnemónico, no colisiona con atajos del sistema ni con el lanzador de Ivan, y la tecla B asocia naturalmente con el nombre del producto.
-- **Decisión pending:** Confirmación de Ivan requerida.
+  - **Ctrl+Alt+B**: Low conflict, mnemonic (B = Blink), does not conflict with Ivan's Alt+Space app launcher.
+  - **Ctrl+Shift+B**: Medium conflict with VS Code (sidebar shortcut).
+  - **Ctrl+Alt+Space**: High conflict — Ivan uses Alt+Space as app launcher.
+  - **Win+Shift+B**: Native Windows display troubleshooting command, shows brief notification.
+- **Recommendation:** **Ctrl+Alt+B** — mnemonic, does not conflict with system shortcuts or Ivan's launcher, and the B key naturally associates with the product name.
+- **Decision:** Pending Ivan's confirmation. Do not mark as decided.
 
 ## D7 — Packaging and licence
 
