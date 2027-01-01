@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Blink — mock-up del panel (dirección visual aprobada, 2027-01-01)</title>
+<!--
+  Approved visual direction (Ivan, 2027-01-01, from a ChatGPT sketch):
+  dark theme only, JustNotes charcoal palette, single orange accent,
+  task actions on row hover/selection (no permanent action bar),
+  priority marked only when high (orange dot, no red), discreet sync
+  indicator (muted refresh icon at rest), fixed panel height with
+  scrolling task list. States: Hoy, Próximo, Calendario, vacío/offline.
+-->
+<style>
+  :root{
+    --bg:#191B20; --surface:#22252B; --border:#30343C;
+    --text:#ECEEF2; --muted:#9298A3; --accent:#FF7B1D;
+  }
+  *{box-sizing:border-box; margin:0; font-family:"Segoe UI",system-ui,sans-serif;}
+  body{background:#0d1420; padding:32px; display:flex; gap:28px; flex-wrap:wrap;}
+  .panel{width:360px; height:560px; background:var(--bg); color:var(--text);
+    border:1px solid var(--border); border-radius:16px; padding:18px 18px 14px;
+    display:flex; flex-direction:column; box-shadow:0 18px 48px rgba(0,0,0,.5);}
+  header{display:flex; align-items:center; gap:10px; font-size:17px; font-weight:600;}
+  header .sync{margin-left:auto; color:var(--muted); font-size:15px;}
+  .glyph{font-weight:800; font-size:22px; letter-spacing:-2px;}
+  .glyph i{color:var(--accent); font-style:normal;}
+  nav{display:flex; gap:6px; margin:16px 0 6px; border-bottom:1px solid var(--border);}
+  nav span{padding:8px 12px; color:var(--muted); font-size:14px;}
+  nav .on{color:var(--accent); border-bottom:2px solid var(--accent); font-weight:600;}
+  .list{flex:1; overflow-y:auto; padding-right:4px;}
+  h3{font-size:14px; margin:16px 0 8px; padding-left:10px; position:relative;}
+  h3::before{content:""; position:absolute; left:0; top:1px; bottom:1px; width:3px;
+    border-radius:2px; background:var(--accent);}
+  .task{display:flex; align-items:flex-start; gap:12px; padding:9px 10px; border-radius:10px;}
+  .task:hover,.task.sel{background:var(--surface);}
+  .check{width:20px; height:20px; border:2px solid var(--muted); border-radius:50%; flex:none; margin-top:1px;}
+  .task .t{flex:1; font-size:14.5px;}
+  .task .when{color:var(--muted); font-size:12.5px; margin-top:2px;}
+  .prio{width:8px; height:8px; border-radius:50%; background:var(--accent); margin-top:7px;}
+  .acts{display:none; gap:12px; color:var(--muted); font-size:15px; padding-left:12px;
+    border-left:1px solid var(--border);}
+  .task:hover .acts,.task.sel .acts{display:flex;}
+  .quickadd{display:flex; align-items:center; gap:10px; background:var(--surface);
+    border:1px solid var(--border); border-radius:12px; padding:13px 14px;
+    color:var(--muted); font-size:14px; margin-top:12px;}
+  .quickadd b{color:var(--text); font-weight:400; font-size:18px;}
+  .quickadd .enter{margin-left:auto;}
+  .cal{display:grid; grid-template-columns:repeat(7,1fr); text-align:center; gap:4px 0; margin-top:10px;}
+  .cal .dow{color:var(--muted); font-size:12px; padding:4px 0;}
+  .cal .day{padding:7px 0; font-size:14px; position:relative; border-radius:50%;}
+  .cal .dim{color:#555b66;}
+  .cal .today{background:var(--accent); color:#191B20; font-weight:700;}
+  .cal .dot::after{content:""; position:absolute; left:50%; bottom:1px; width:5px; height:5px;
+    margin-left:-2.5px; border-radius:50%; background:var(--accent);}
+  .calhead{display:flex; align-items:center; justify-content:space-between; margin-top:14px; font-weight:600;}
+  .calhead span{color:var(--muted);}
+  .empty{flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:8px; color:var(--muted); text-align:center; font-size:14px;}
+  .empty .big{font-size:34px; color:var(--accent);}
+  .offline{color:var(--muted); font-size:12.5px; text-align:center; margin-top:10px;}
+  figcaption{color:#9fb3c8; font-size:13px; text-align:center; margin-top:10px;}
+</style>
+</head>
+<body>
+
+<figure><div class="panel">
+  <header><span class="glyph"><i>—</i>3</span> Hoy, 24 dic <span class="sync">⟳</span></header>
+  <nav><span class="on">▦ Hoy</span><span>◷ Próximo</span><span>▤ Calendario</span></nav>
+  <div class="list">
+    <h3>Atrasadas (1)</h3>
+    <div class="task"><span class="check"></span><div class="t">Repasar patrones de diseño<div class="when">◷ Ayer, 19:00</div></div><span class="prio"></span></div>
+    <h3>Hoy (3)</h3>
+    <div class="task sel"><span class="check"></span><div class="t">Terminar apuntes de seguridad<div class="when">◷ 10:00</div></div><span class="acts"><span title="Posponer a mañana">◷</span><span title="Abrir en Todoist">↗</span></span></div>
+    <div class="task"><span class="check"></span><div class="t">Preparar presentación NTT DATA<div class="when">◷ 15:30</div></div></div>
+    <div class="task"><span class="check"></span><div class="t">Hacer ejercicio</div></div>
+  </div>
+  <div class="quickadd"><b>+</b> Añadir una tarea… <span class="enter">↵</span></div>
+</div><figcaption>Hoy — acciones al pasar el ratón</figcaption></figure>
+
+<figure><div class="panel">
+  <header><span class="glyph"><i>—</i>3</span> Hoy, 24 dic <span class="sync">⟳</span></header>
+  <nav><span>▦ Hoy</span><span class="on">◷ Próximo</span><span>▤ Calendario</span></nav>
+  <div class="list">
+    <h3>Mañana · Jue, 25 dic</h3>
+    <div class="task"><span class="check"></span><div class="t">Estudiar para el examen<div class="when">◷ 09:00</div></div><span class="prio"></span></div>
+    <div class="task"><span class="check"></span><div class="t">Revisar proyecto JustNotes<div class="when">◷ 17:00</div></div></div>
+    <h3>Vie, 26 dic</h3>
+    <div class="task"><span class="check"></span><div class="t">Terminar análisis de riesgos<div class="when">◷ 11:00</div></div></div>
+    <div class="task"><span class="check"></span><div class="t">Leer documentación</div></div>
+    <h3>Sáb, 27 dic</h3>
+    <div class="task"><span class="check"></span><div class="t">Practicar sudoku</div></div>
+  </div>
+  <div class="quickadd"><b>+</b> Añadir una tarea… <span class="enter">↵</span></div>
+</div><figcaption>Próximo — agrupado por días</figcaption></figure>
+
+<figure><div class="panel">
+  <header><span class="glyph"><i>—</i>3</span> Hoy, 24 dic <span class="sync">⟳</span></header>
+  <nav><span>▦ Hoy</span><span>◷ Próximo</span><span class="on">▤ Calendario</span></nav>
+  <div class="calhead"><span>‹</span> Diciembre 2026 <span>›</span></div>
+  <div class="cal">
+    <span class="dow">L</span><span class="dow">M</span><span class="dow">X</span><span class="dow">J</span><span class="dow">V</span><span class="dow">S</span><span class="dow">D</span>
+    <span class="day dim">30</span><span class="day">1</span><span class="day">2</span><span class="day">3</span><span class="day">4</span><span class="day">5</span><span class="day">6</span>
+    <span class="day">7</span><span class="day dot">8</span><span class="day">9</span><span class="day">10</span><span class="day">11</span><span class="day dot">12</span><span class="day">13</span>
+    <span class="day">14</span><span class="day">15</span><span class="day">16</span><span class="day">17</span><span class="day">18</span><span class="day">19</span><span class="day">20</span>
+    <span class="day">21</span><span class="day">22</span><span class="day">23</span><span class="day today">24</span><span class="day">25</span><span class="day dot">26</span><span class="day">27</span>
+    <span class="day">28</span><span class="day">29</span><span class="day">30</span><span class="day">31</span><span class="day dim">1</span><span class="day dim">2</span><span class="day dim">3</span>
+  </div>
+  <div class="list">
+    <h3>Hoy, 24 dic</h3>
+    <div class="task"><span class="check"></span><div class="t">Terminar apuntes de seguridad<div class="when">10:00</div></div><span class="prio"></span></div>
+    <div class="task"><span class="check"></span><div class="t">Preparar presentación NTT DATA<div class="when">15:30</div></div></div>
+  </div>
+  <div class="quickadd"><b>+</b> Añadir una tarea… <span class="enter">↵</span></div>
+</div><figcaption>Calendario — punto en días con tareas</figcaption></figure>
+
+<figure><div class="panel">
+  <header><span class="glyph"><i>—</i>3</span> Hoy, 24 dic <span class="sync">⟳</span></header>
+  <nav><span class="on">▦ Hoy</span><span>◷ Próximo</span><span>▤ Calendario</span></nav>
+  <div class="empty"><span class="big">✓</span> Nada para hoy.<br>Disfruta el parpadeo.</div>
+  <div class="quickadd"><b>+</b> Añadir una tarea… <span class="enter">↵</span></div>
+  <div class="offline">Sin conexión — mostrando la última sincronización</div>
+</div><figcaption>Vacío / offline</figcaption></figure>
+
+</body>
+</html>
