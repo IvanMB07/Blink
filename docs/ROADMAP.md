@@ -58,8 +58,9 @@ data yet.
 - [ ] TDD conventions in place: tests first for logic, UI verified
       visually against the approved mock-up.
 - [ ] Tray icon with context menu (open, refresh, settings, quit).
-- [ ] Popover panel: show/hide from tray and hotkey, `Esc` and outside
-      click to hide, no taskbar or Alt+Tab presence.
+- [ ] Popover panel: opens centred on screen, not movable by default;
+      show/hide from tray and hotkey, `Esc` and outside click to hide,
+      no taskbar or Alt+Tab presence. DPI-aware from the start.
 - [ ] Configurable global hotkey with conflict handling.
 - [ ] Optional launch at Windows startup.
 - [ ] Credential storage in Windows secure storage; connect-account flow.

@@ -90,3 +90,25 @@ closed here when it has been validated, not merely preferred.
 - TDD as in the author's other projects: tests first for logic (sync,
   Today/Upcoming grouping, calendar); the UI is verified visually against
   the approved mock-up.
+
+## D9 — F2 resident core decisions
+
+- **Status:** Decided, 2027-01-01.
+- Order of work: repository foundations, minimal resident (tray, single
+  instance, empty panel), panel face with fake data from the sketch,
+  configurable hotkey, credentials, minimal settings and startup.
+- Crate layout: `blink-core` for pure, testable logic (grouping, calendar,
+  priorities) and `blink` for the Win32 shell. TDD on the logic; the UI is
+  verified visually against the approved mock-up.
+- The panel shows fake data during F2 so the Win32 drawing is validated
+  against the sketch before real data arrives in F3/F4.
+- Settings live as another view inside the panel, not a separate window.
+- **The panel opens centred on screen and cannot be moved by default.**
+  The product idea is see it, act, close it; it is not a window to arrange.
+  (Supersedes the earlier tray-anchored placement; multi-monitor and
+  taskbar-position handling in F6 now means choosing which screen to
+  centre on.)
+- DPI awareness is done properly from the start, not deferred to F6.
+- The Todoist token is pasted in settings, with a link to where to get it,
+  and stored in Windows secure credential storage; never in a plain-text
+  config file.
