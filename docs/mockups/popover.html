@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Blink — Popover Panel Mock-up</title>
+  <style>
+    /* --- Variantes de tema JustNotes --- */
+    :root {
+      --bg-dark: #191B20;
+      --surface-dark: #22252B;
+      --surface-dark2: #252830;
+      --border-dark: #30343C;
+      --text-dark: #ECEEF2;
+      --muted-dark: #9298A3;
+      --accent-dark: #FF7B1D;
+      --error-dark: #D6336C;
+
+      --bg-light: #F4F4F5;
+      --surface-light: #FFFFFF;
+      --border-light: #70757A;
+      --text-light: #1D1F22;
+      --muted-light: #6E7175;
+      --accent-light: #BF5B17;
+      --error-light: #B03A2E;
+    }
+
+    body { margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+
+    /* --- Panel contenedor (360 x 520) --- */
+    .panel {
+      width: 360px;
+      margin: 8px auto;
+      font-size: 14px;
+    }
+
+    /* --- Tema oscuro --- */
+    .panel.dark {
+      background-color: var(--bg-dark);
+      color: var(--text-dark);
+      border: 1px solid var(--border-dark);
+      box-shadow: 0 4px 12px rgba(0,0,0,.35);
+    }
+
+    .panel.light {
+      background-color: var(--bg-light);
+      color: var(--text-light);
+      border: 1px solid var(--border-light);
+      box-shadow: 0 4px 12px rgba(0,0,0,.15);
+    }
+
+    /* --- Header --- */
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 10px 6px;
+      border-bottom: 1px solid var(--border-dark);
+      margin-bottom: 6px;
+    }
+    .header .date {
+      color: var(--muted-dark);
+      font-size: 12px;
+    }
+    .header .sync-indicator {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      color: var(--muted-dark);
+      font-size: 11px;
+    }
+    .sync-indicator .dot {
+      width: 6px; height: 6px; border-radius: 50%;
+      background: var(--accent-dark);
+      animation: pulse 2s infinite;
+    }
+    @keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.5; } 100% { opacity: 1; } }
+
+    /* --- Tabs --- */
+    .tabs {
+      display: flex;
+      border-bottom: 1px solid var(--border-dark);
+      margin-bottom: 4px;
+    }
+    .tab {
+      flex: 1;
+      padding: 6px 0;
+      color: var(--muted-dark);
+      font-weight: 500;
+      font-size: 12px;
+      text-align: center;
+      cursor: pointer;
+      border-bottom: 2px solid transparent;
+      transition: color .15s, border-color .15s;
+    }
+    .tab.active, .tab:hover { color: var(--text-dark); border-bottom-color: var(--accent-dark); }
+
+    /* --- Content area (4 estados side-by-side) --- */
+    .states { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; height: 300px; }
+    .state { display: none; }
+    .state.active { display: block; }
+    .state.today { grid-area: today; }
+    .state.upcoming { grid-area: upcoming; }
+    .state.quickadd { grid-area: quickadd; }
+    .state.empty { grid-area: empty; }
+    @supports (display: grid) {
+      .states { grid-template-areas: "today upcoming" "quickadd empty"; }
+    }
+
+    /* --- Today state --- */
+    .today .overdue-group {
+      background: rgba(214,51,108,.15);
+      border: 1px solid var(--error-dark);
+      padding: 6px 8px;
+      margin-bottom: 6px;
+      border-radius: 6px;
+      font-size: 11px;
+    }
+    .today .overdue-label {
+      color: var(--error-dark);
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: .4px;
+    }
+    .today .task-row { display: flex; align-items: center; padding: 4px 8px; margin: 2px 0; border-radius: 4px; cursor: pointer; }
+    .today .task-row:hover { background: rgba(255,255,255,.08); }
+    .today .task-content { flex: 1; min-width: 0; }
+    .today .task-title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 60%; }
+    .today .task-meta { color: var(--muted-dark); font-size: 11px; white-space: nowrap; }
+    .today .task-priority { margin-left: 6px; font-size: 11px; }
+    .today .priority-high { color: var(--accent-dark); }
+    .today .priority-medium { color: #FFBF47; }
+    .today .priority-low { color: var(--muted-dark); }
+
+    /* --- Upcoming state --- */
+    .upcoming .day-group { margin-bottom: 8px; }
+    .upcoming .day-header { color: var(--muted-dark); font-size: 11px; text-transform: uppercase; letter-spacing: .3px; margin-bottom: 4px; }
+    .upcoming .task-row { padding: 4px 8px; margin: 2px 0; border-radius: 4px; cursor: pointer; }
+    .upcoming .task-row:hover { background: rgba(255,255,255,.08); }
+    .upcoming .task-title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 70%; }
+    .upcoming .task-day { color: var(--muted-dark); font-size: 11px; }
+
+    /* --- Quick add state --- */
+    .quickadd .input-wrapper { padding: 6px 8px; border-top: 1px solid var(--border-dark); border-bottom: 1px solid var(--border-dark); }
+    .quickadd .quick-input { width: 100%; padding: 6px 8px; border: 1px solid var(--border-dark); border-radius: 4px; background: transparent; color: var(--text-dark); font-size: 14px; outline: none; }
+    .quickadd .quick-input::placeholder { color: var(--muted-dark); }
+    .quickadd .hint { color: var(--muted-dark); font-size: 11px; margin-top: 4px; display: block; }
+
+    /* --- Empty/offline state --- */
+    .empty .empty-state { padding: 40px 20px; text-align: center; color: var(--muted-dark); }
+    .empty .empty-icon { width: 48px; height: 48px; margin: 0 auto 8px; filter: grayscale(30%); }
+    .empty .empty-title { font-size: 14px; margin-bottom: 4px; }
+    .empty .empty-desc { font-size: 12px; }
+
+    /* --- Tema claro --- */
+    .panel.light .overdue-group { background: rgba(214,51,108,.08); border-color: var(--error-light); }
+    .panel.light .priority-high { color: var(--accent-light); }
+    .panel.light .priority-medium { color: #D4A017; }
+    .panel.light .priority-low { color: var(--muted-light); }
+  </style>
+</head>
+<body>
+
+  <!-- Panel oscuro -->
+  <div class="panel dark" role="dialog" aria-modal="true" aria-label="Panel Popover Blink">
+    <div class="header">
+      <span class="date">Lun 6 de ene de 2027</span>
+      <div class="sync-indicator">
+        <span class="dot"></span>
+        <span>sync</span>
+      </div>
+    </div>
+
+    <div class="states" role="tablist">
+      <!-- Today -->
+      <div class="state today active" id="today" role="tab" aria-controls="today-content" aria-selected="true">
+        <div class="overdue-group">
+          <span class="overdue-label">Atrasadas</span>
+          <div class="task-row" aria-selected="false">
+            <span class="task-content">
+              <span class="task-title">Entregar informe</span>
+              <span class="task-meta">hoy 3:30 PM</span>
+            </span>
+            <span class="task-priority priority-high">Alta</span>
+          </div>
+          <div class="task-row" aria-selected="false">
+            <span class="task-content">
+              <span class="task-title">Llamar al cliente</span>
+              <span class="task-meta">hoy 11:00 AM</span>
+            </span>
+            <span class="task-priority priority-medium">Media</span>
+          </div>
+        </div>
+        <div class="task-row">
+          <span class="task-content">
+            <span class="task-title">Reunión equipo</span>
+            <span class="task-meta">hoy 2:00 PM</span>
+          </span>
+          <span class="task-priority priority-low">Baja</span>
+        </div>
+      </div>
+
+      <!-- Upcoming -->
+      <div class="state upcoming" id="upcoming" role="tab" aria-controls="upcoming-content" aria-selected="false">
+        <span class="day-group">
+          <span class="day-header">Ma</span>
+          <div class="task-row" aria-selected="false">
+            <span class="task-title">Entregar informe</span>
+            <span class="task-day">4 de ene</span>
+          </div>
+        </span>
+        <span class="day-group">
+          <span class="day-header">Mi</span>
+          <div class="task-row" aria-selected="false">
+            <span class="task-title">Llamar al cliente</span>
+            <span class="task-day">6 de ene</span>
+          </div>
+        </span>
+        <span class="day-group">
+          <span class="day-header">Vi</span>
+          <div class="empty" aria-selected="false">—</div>
+        </span>
+      </div>
+
+      <!-- Quick add -->
+      <div class="state quickadd" id="quickadd" role="tab" aria-controls="quickadd-content" aria-selected="false">
+        <div class="input-wrapper">
+          <input class="quick-input" type="text" placeholder="Escribir una tarea… (añadir 'mañana', 'lunes 9 AM')">
+        </div>
+        <span class="hint">Presiona Enter para añadir • Ctrl+Enter para postergar</span>
+      </div>
+
+      <!-- Empty/offline -->
+      <div class="state empty" id="empty" role="tab" aria-controls="empty-content" aria-selected="false">
+        <div class="empty-icon">📋</div>
+        <div class="empty-title">No hay tareas hoy</div>
+        <div class="empty-desc">Haz clic en el icono de la bandeja o presiona tu hotkey para añadir tu primera tarea</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Panel claro -->
+  <div class="panel light" role="dialog" aria-modal="true" aria-label="Panel Popover Blink (light)">
+    <div class="header">
+      <span class="date">Lun 6 de ene de 2027</span>
+      <div class="sync-indicator">
+        <span class="dot"></span>
+        <span>sync</span>
+      </div>
+    </div>
+
+    <div class="states" role="tablist">
+      <div class="state today active" id="today" role="tab" aria-controls="today-content" aria-selected="true">
+        <div class="overdue-group">
+          <span class="overdue-label">Atrasadas</span>
+          <div class="task-row" aria-selected="false">
+            <span class="task-content">
+              <span class="task-title">Entregar informe</span>
+              <span class="task-meta">hoy 3:30 PM</span>
+            </span>
+            <span class="task-priority priority-high">Alta</span>
+          </div>
+          <div class="task-row" aria-selected="false">
+            <span class="task-content">
+              <span class="task-title">Llamar al cliente</span>
+              <span class="task-meta">hoy 11:00 AM</span>
+            </span>
+            <span class="task-priority priority-medium">Media</span>
+          </div>
+        </div>
+        <div class="task-row">
+          <span class="task-content">
+            <span class="task-title">Reunión equipo</span>
+            <span class="task-meta">hoy 2:00 PM</span>
+          </span>
+          <span class="task-priority priority-low">Baja</span>
+        </div>
+      </div>
+
+      <div class="state upcoming" id="upcoming" role="tab" aria-controls="upcoming-content" aria-selected="false">
+        <span class="day-group">
+          <span class="day-header">Ma</span>
+          <div class="task-row" aria-selected="false">
+            <span class="task-title">Entregar informe</span>
+            <span class="task-day">4 de ene</span>
+          </div>
+        </span>
+        <span class="day-group">
+          <span class="day-header">Mi</span>
+          <div class="task-row" aria-selected="false">
+            <span class="task-title">Llamar al cliente</span>
+            <span class="task-day">6 de ene</span>
+          </div>
+        </span>
+        <span class="day-group">
+          <span class="day-header">Vi</span>
+          <div class="empty" aria-selected="false">—</div>
+        </span>
+      </div>
+
+      <div class="state quickadd" id="quickadd" role="tab" aria-controls="quickadd-content" aria-selected="false">
+        <div class="input-wrapper">
+          <input class="quick-input" type="text" placeholder="Escribir una tarea…">
+        </div>
+        <span class="hint">Presiona Enter para añadir</span>
+      </div>
+
+      <div class="state empty" id="empty" role="tab" aria-controls="empty-content" aria-selected="false">
+        <div class="empty-icon">📋</div>
+        <div class="empty-title">No hay tareas hoy</div>
+        <div class="empty-desc">Haz clic en el icono de la bandeja o presiona tu hotkey para añadir tu primera tarea</div>
+      </div>
+    </div>
+  </div>
+
+</body>
+</html>

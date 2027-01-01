@@ -1,6 +1,6 @@
 # Blink — Project Specification
 
-- **Document status:** Draft 0.2
+- **Document status:** Draft 0.2 — **Baseline confirmed for F0**.
 - **Project status:** Requirements and technical discovery
 - **Target platform:** Windows 10 and Windows 11
 - **Implementation language:** Rust
@@ -199,6 +199,15 @@ Unless daily use later justifies it, the product will not implement:
 - Idle resource use is measured and within the ceiling set after the spike.
 - The author uses it daily for at least a week without needing to open
   Todoist for the covered actions.
+
+## 11. Baseline confirmation (F0)
+
+Specification draft 0.2 is confirmed as the working baseline for F0.  
+Minor ambiguities noted for future clarification (not blocking F0):
+
+1. **Sync threshold:** §7 mentions "older than a short threshold" — exact interval to be set after Phase 1 spike.
+2. **Cache technology:** §7 states storage technology is an "open decision" — will be chosen in Phase 3.
+3. **Theme details:** Light/dark palette derivation from JustNotes family is defined in the F0 mock-up; exact spacing and typography are F0 design decisions.
 
 ## 11. Project independence
 

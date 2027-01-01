@@ -55,8 +55,13 @@ closed here when it has been validated, not merely preferred.
 ## D6 — Default global hotkey
 
 - **Status:** Open (Phase F0).
-- Must not collide with common Windows or application shortcuts, and must be
-  user-configurable with conflict detection.
+- Evaluated options:
+  - **Ctrl+Alt+B**: Bajo conflicto, mnemónico (B = Blink), no choca con el lanzador Alt+Space de Ivan.
+  - **Ctrl+Shift+B**: Conflicto medio con VS Code (barra lateral).
+  - **Ctrl+Alt+Space**: Alto conflicto — Ivan usa Alt+Space como lanzador de aplicaciones.
+  - **Win+Shift+B**: Comando nativo de Windows para soluciones de display, muestra notificación.
+- **Recomendación:** **Ctrl+Alt+B** — es mnemónico, no colisiona con atajos del sistema ni con el lanzador de Ivan, y la tecla B asocia naturalmente con el nombre del producto.
+- **Decisión pending:** Confirmación de Ivan requerida.
 
 ## D7 — Packaging and licence
 
