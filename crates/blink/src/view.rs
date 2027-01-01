@@ -18,11 +18,10 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_ESCAPE, VK_LCONTROL,
-    VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
-    VK_V,
+    GetAsyncKeyState, GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL,
+    VK_ESCAPE, VK_MENU, VK_SHIFT, VK_V,
 };
-use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, SetTimer};
 
 use crate::{credentials, util};
 
@@ -1108,6 +1107,7 @@ pub fn on_click(hwnd: HWND, x: i32, y: i32) {
     let lx = (x as f32 / dpi).round() as i32;
     let ly = (y as f32 / dpi).round() as i32;
     let lw = (w as f32 / dpi).round() as i32;
+    let mut start_capture = false;
     with_state(|st| {
         if st.settings_open {
             let g = settings_geom(lw, &st.settings);
@@ -1175,6 +1175,7 @@ pub fn on_click(hwnd: HWND, x: i32, y: i32) {
                     st.settings.token_focus = false;
                     st.settings.hotkey_capture = true;
                     st.settings.hotkey_message = None;
+                    start_capture = true;
                 }
                 _ => {
                     st.settings.token_focus = false;
@@ -1215,6 +1216,12 @@ pub fn on_click(hwnd: HWND, x: i32, y: i32) {
             }
         }
     });
+    if start_capture {
+        prime_key_states();
+        unsafe {
+            SetTimer(Some(hwnd), TIMER_HOTKEY_CAPTURE, 25, None);
+        }
+    }
     invalidate(hwnd);
 }
 
@@ -1248,63 +1255,87 @@ pub fn on_wheel(hwnd: HWND, delta: i32) {
     invalidate(hwnd);
 }
 
+pub const TIMER_HOTKEY_CAPTURE: usize = 1;
+
 fn key_down(vk: u16) -> bool {
     (unsafe { GetKeyState(vk as i32) }) < 0
 }
 
-fn is_modifier_vk(vk: u16) -> bool {
-    [
-        VK_SHIFT.0,
-        VK_CONTROL.0,
-        VK_MENU.0,
-        VK_LSHIFT.0,
-        VK_RSHIFT.0,
-        VK_LCONTROL.0,
-        VK_RCONTROL.0,
-        VK_LMENU.0,
-        VK_RMENU.0,
-        VK_LWIN.0,
-        VK_RWIN.0,
-    ]
-    .contains(&vk)
+/// Key is down now or was pressed since the previous poll (low bit).
+fn async_pressed(vk: u16) -> bool {
+    ((unsafe { GetAsyncKeyState(vk as i32) } as u16) & 0x8001) != 0
+}
+
+fn capture_keys() -> impl Iterator<Item = u16> {
+    (u16::from(b'A')..=u16::from(b'Z'))
+        .chain(u16::from(b'0')..=u16::from(b'9'))
+        .chain(0x70u16..=0x87u16)
+}
+
+/// Clears pending "pressed since last read" flags before capture starts.
+fn prime_key_states() {
+    for vk in [VK_CONTROL, VK_MENU, VK_SHIFT]
+        .iter()
+        .map(|k| k.0)
+        .chain(capture_keys())
+    {
+        let _ = unsafe { GetAsyncKeyState(vk as i32) };
+    }
+}
+
+pub fn is_capturing_hotkey() -> bool {
+    with_state(|st| st.settings_open && st.settings.hotkey_capture)
+}
+
+/// Detects the combo while capture is active. Uses async key state because
+/// Windows swallows keys owned by another app's global hotkey before they
+/// reach our window. Returns false when the capture is over.
+pub fn poll_hotkey_capture(hwnd: HWND) -> bool {
+    if !is_capturing_hotkey() {
+        return false;
+    }
+    let ctrl = async_pressed(VK_CONTROL.0);
+    let alt = async_pressed(VK_MENU.0);
+    let shift = async_pressed(VK_SHIFT.0);
+    let mut pressed = None;
+    for vk in capture_keys() {
+        if async_pressed(vk) && pressed.is_none() {
+            pressed = Some(vk);
+        }
+    }
+    let Some(vk) = pressed else {
+        return true;
+    };
+    let Some(hotkey) = Hotkey::new(ctrl, alt, shift, u32::from(vk)) else {
+        return true;
+    };
+    let registered = unsafe { crate::panel::try_change_hotkey(hwnd, hotkey) };
+    with_state(|st| {
+        st.settings.hotkey_capture = false;
+        if registered {
+            st.settings.hotkey = hotkey;
+            st.settings.hotkey_message = if crate::config::save_hotkey(&hotkey) {
+                None
+            } else {
+                Some("No se pudo guardar el atajo")
+            };
+        } else {
+            st.settings.hotkey_message = Some("Ese atajo ya está en uso");
+        }
+    });
+    invalidate(hwnd);
+    false
 }
 
 /// Keyboard handling before the default Esc-hides behaviour. Returns true
 /// if the key was consumed.
 pub fn on_keydown(hwnd: HWND, vk: u16) -> bool {
-    let capturing = with_state(|st| st.settings_open && st.settings.hotkey_capture);
-    if capturing {
+    if is_capturing_hotkey() {
         if vk == VK_ESCAPE.0 {
             with_state(|st| st.settings.hotkey_capture = false);
             invalidate(hwnd);
-            return true;
         }
-        if is_modifier_vk(vk) {
-            return true;
-        }
-        let Some(hotkey) = Hotkey::new(
-            key_down(VK_CONTROL.0),
-            key_down(VK_MENU.0),
-            key_down(VK_SHIFT.0),
-            vk as u32,
-        ) else {
-            return true;
-        };
-        let registered = unsafe { crate::panel::try_change_hotkey(hwnd, hotkey) };
-        with_state(|st| {
-            st.settings.hotkey_capture = false;
-            if registered {
-                st.settings.hotkey = hotkey;
-                st.settings.hotkey_message = if crate::config::save_hotkey(&hotkey) {
-                    None
-                } else {
-                    Some("No se pudo guardar el atajo")
-                };
-            } else {
-                st.settings.hotkey_message = Some("Ese atajo ya está en uso");
-            }
-        });
-        invalidate(hwnd);
+        // Combos are detected by poll_hotkey_capture so swallowed ones count.
         return true;
     }
     let ctrl = key_down(VK_CONTROL.0);
