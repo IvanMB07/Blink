@@ -21,10 +21,11 @@ Close the product definition before any code.
 - [x] Freeze the scope: Today, Upcoming, mini monthly calendar, complete,
       quick add, postpone, open in Todoist. Nothing else in v1.
       (Approved by Ivan, 2027-01-01.)
-- [ ] Mock-up of the popover panel (Today and Upcoming, light and dark),
-      following the JustNotes design language. First mock-up reviewed and
-      not approved (2027-01-01); visual direction deferred until Ivan
-      brings a sketch. Does not block F1.
+- [x] Mock-up of the popover panel (Today, Upcoming, Calendar,
+      empty/offline), following the JustNotes design language.
+      Visual direction approved by Ivan from a sketch (2027-01-01):
+      dark theme only in v1, task actions on row hover/selection,
+      priority without red, discreet sync indicator.
 - [x] Decide the default global hotkey: **Ctrl+Alt+B** (2027-01-01).
 - [x] Confirm the specification draft 0.2 as the working baseline.
 
@@ -53,7 +54,7 @@ The application shell, without task data yet.
 - [ ] Configurable global hotkey with conflict handling.
 - [ ] Optional launch at Windows startup.
 - [ ] Credential storage in Windows secure storage; connect-account flow.
-- [ ] Minimal settings surface (account, hotkey, startup, theme).
+- [ ] Minimal settings surface (account, hotkey, startup).
 
 ## F3 — Synchronization
 
@@ -90,7 +91,7 @@ First version worth using every day.
 ## F6 — Windows polish
 
 - [ ] Panel placement for every taskbar position and multi-monitor setups.
-- [ ] DPI and text scaling; light/dark theme following Windows.
+- [ ] DPI and text scaling. (Dark theme only in v1; no light theme.)
 - [ ] Keyboard navigation with visible focus for common actions.
 - [ ] Focus behaviour: panel takes focus on open, returns it on hide.
 - [ ] Idle CPU and memory re-measured; no busy polling.

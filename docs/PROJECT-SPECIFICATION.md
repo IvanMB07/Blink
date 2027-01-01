@@ -91,7 +91,8 @@ a section of the panel:
 - Todoist account connection.
 - Global hotkey.
 - Launch at Windows startup (optional, off by default).
-- Theme: follow Windows, light or dark.
+- Theme: dark only in v1 (Ivan, 2027-01-01). No light theme and no
+  following the Windows theme.
 
 ## 5. Functional requirements
 
@@ -208,7 +209,7 @@ Minor ambiguities noted for future clarification (not blocking F0):
 
 1. **Sync threshold:** §7 mentions "older than a short threshold" — exact interval to be set after Phase 1 spike.
 2. **Cache technology:** §7 states storage technology is an "open decision" — will be chosen in Phase 3.
-3. **Theme details:** Light/dark palette derivation from JustNotes family is defined in the F0 mock-up; exact spacing and typography are F0 design decisions.
+3. **Theme details:** Dark palette derivation from the JustNotes family is defined in the F0 mock-up (`docs/mockups/popover.html`), approved by Ivan on 2027-01-01; exact spacing and typography follow that mock-up.
 
 ## 11. Project independence
 

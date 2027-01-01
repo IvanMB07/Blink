@@ -36,7 +36,7 @@
 
 ## 2. Approved v1 scope wording
 
-> "Blink v1 is a resident Windows tray widget that opens a small popover panel with Today and Upcoming views, a mini monthly calendar with a dot on days that have tasks (clicking a day shows that day's tasks below the calendar), quick add, and three task actions: complete, postpone to tomorrow, and open in Todoist. It does not include a full window, a full calendar view, project navigation, task deletion, label filters, multiple accounts, OAuth, or a local database competing with Todoist as the source of truth. The panel follows the JustNotes visual language in dark and light themes, with a single orange accent used sparingly; task priority is visible without relying on colour alone."
+> "Blink v1 is a resident Windows tray widget that opens a small popover panel with Today and Upcoming views, a mini monthly calendar with a dot on days that have tasks (clicking a day shows that day's tasks below the calendar), quick add, and three task actions: complete, postpone to tomorrow, and open in Todoist. It does not include a full window, a full calendar view, project navigation, task deletion, label filters, multiple accounts, OAuth, or a local database competing with Todoist as the source of truth. The panel follows the JustNotes visual language in a dark theme only (no light theme in v1), with a single orange accent used sparingly; task priority is visible without relying on colour alone."
 
 ## 3. Items that remain open decisions (pending Ivan)
 - D3: UI framework choice (Slint vs. native Windows) in Phase F1
