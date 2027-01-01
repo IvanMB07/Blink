@@ -112,7 +112,7 @@ fn by_time_then_title<'a>(tasks: &mut Vec<&'a Task>) {
     });
 }
 
-pub fn today_view<'a>(tasks: &'a [Task], today: Date) -> TodayView<'a> {
+pub fn today_view(tasks: &[Task], today: Date) -> TodayView<'_> {
     let mut view = TodayView::default();
     for task in tasks.iter().filter(|t| !t.completed) {
         match task.due {
@@ -128,7 +128,7 @@ pub fn today_view<'a>(tasks: &'a [Task], today: Date) -> TodayView<'a> {
 
 /// Upcoming view: future tasks grouped by day, days ascending.
 /// Today and overdue belong to the Today view, not here.
-pub fn upcoming_view<'a>(tasks: &'a [Task], today: Date) -> Vec<(Date, Vec<&'a Task>)> {
+pub fn upcoming_view(tasks: &[Task], today: Date) -> Vec<(Date, Vec<&Task>)> {
     let mut groups: BTreeMap<Date, Vec<&Task>> = BTreeMap::new();
     for task in tasks.iter().filter(|t| !t.completed) {
         if let Some(due) = task.due {
@@ -159,7 +159,7 @@ pub fn calendar_dots(tasks: &[Task], year: i32, month: u32) -> BTreeSet<u32> {
 }
 
 /// Tasks due on one day, for the list under the mini calendar.
-pub fn tasks_on<'a>(tasks: &'a [Task], day: Date) -> Vec<&'a Task> {
+pub fn tasks_on(tasks: &[Task], day: Date) -> Vec<&Task> {
     let mut result: Vec<&Task> = tasks
         .iter()
         .filter(|t| !t.completed && t.due == Some(day))
