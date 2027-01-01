@@ -3,6 +3,9 @@
 //! docs/DECISIONS.md D8/D9). The Win32 shell in the `blink` crate renders
 //! what this crate computes.
 
+mod hotkey;
+pub use hotkey::Hotkey;
+
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 

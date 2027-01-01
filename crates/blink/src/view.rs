@@ -4,7 +4,9 @@
 
 use std::cell::RefCell;
 
-use blink_core::{calendar_dots, tasks_on, today_view, upcoming_view, Date, Priority, Task};
+use blink_core::{
+    calendar_dots, tasks_on, today_view, upcoming_view, Date, Hotkey, Priority, Task,
+};
 use windows::Win32::Foundation::{COLORREF, HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
@@ -16,7 +18,9 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_V,
+    GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_ESCAPE, VK_LCONTROL,
+    VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
+    VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
@@ -77,15 +81,33 @@ enum Control {
     Delete,
     Cancel,
     Link,
+    HotkeyField,
 }
 
-#[derive(Default)]
 struct SettingsState {
     token_saved: bool,
     token_input: String,
     token_editing: bool,
     token_focus: bool,
     token_status: Option<&'static str>,
+    hotkey: Hotkey,
+    hotkey_capture: bool,
+    hotkey_message: Option<&'static str>,
+}
+
+impl Default for SettingsState {
+    fn default() -> Self {
+        Self {
+            token_saved: false,
+            token_input: String::new(),
+            token_editing: false,
+            token_focus: false,
+            token_status: None,
+            hotkey: Hotkey::DEFAULT,
+            hotkey_capture: false,
+            hotkey_message: None,
+        }
+    }
 }
 
 struct State {
@@ -251,6 +273,9 @@ fn refresh_settings(st: &mut State) {
     st.settings.token_editing = false;
     st.settings.token_focus = false;
     st.settings.token_status = None;
+    st.settings.hotkey = crate::panel::active_hotkey();
+    st.settings.hotkey_capture = false;
+    st.settings.hotkey_message = None;
 }
 
 pub fn open_settings() {
@@ -455,6 +480,8 @@ struct SettingsGeom {
     account_label_y: i32,
     account: AccountGeom,
     atajo_label_y: i32,
+    hotkey_field: RECT,
+    hotkey_msg: RECT,
     inicio_label_y: i32,
 }
 
@@ -512,12 +539,16 @@ fn settings_geom(lw: i32, s: &SettingsState) -> SettingsGeom {
     });
     let account_bottom = row.bottom + 24;
     let atajo_label_y = account_bottom + 16;
+    let hotkey_field = rect(left, atajo_label_y + 20, right, atajo_label_y + 56);
+    let hotkey_msg = rect(left, atajo_label_y + 62, right, atajo_label_y + 78);
     let inicio_label_y = atajo_label_y + 92;
     SettingsGeom {
         back: rect(18, 10, 86, 44),
         account_label_y,
         account,
         atajo_label_y,
+        hotkey_field,
+        hotkey_msg,
         inicio_label_y,
     }
 }
@@ -693,6 +724,29 @@ unsafe fn draw_settings(p: &Painter, st: &State, w: i32, h: i32) {
         p.text(msg, p.r(a.status), ACCENT, 12, false, DT_RIGHT | DT_VCENTER);
     }
     draw_section_label(p, "ATAJO", lw, g.atajo_label_y);
+    if st.settings.hotkey_capture {
+        draw_input(p, g.hotkey_field, "", "Pulsa una combinación…", true, false);
+    } else {
+        let label = st.settings.hotkey.label();
+        draw_input(
+            p,
+            g.hotkey_field,
+            &label,
+            "",
+            false,
+            hover == Some(Control::HotkeyField),
+        );
+    }
+    if let Some(msg) = st.settings.hotkey_message {
+        p.text(
+            msg,
+            p.r(g.hotkey_msg),
+            ACCENT,
+            12,
+            false,
+            DT_LEFT | DT_VCENTER,
+        );
+    }
     draw_section_label(p, "INICIO", lw, g.inicio_label_y);
 }
 
@@ -1057,13 +1111,19 @@ pub fn on_click(hwnd: HWND, x: i32, y: i32) {
     with_state(|st| {
         if st.settings_open {
             let g = settings_geom(lw, &st.settings);
-            match settings_control(&g, lx, ly) {
+            let ctrl = settings_control(&g, lx, ly);
+            if ctrl != Some(Control::HotkeyField) {
+                st.settings.hotkey_capture = false;
+            }
+            match ctrl {
                 Some(Control::Back) => {
                     st.settings_open = false;
                     st.settings.token_input.clear();
                     st.settings.token_editing = false;
                     st.settings.token_focus = false;
                     st.settings.token_status = None;
+                    st.settings.hotkey_capture = false;
+                    st.settings.hotkey_message = None;
                     st.hover_control = None;
                 }
                 Some(Control::TokenField) => {
@@ -1110,6 +1170,11 @@ pub fn on_click(hwnd: HWND, x: i32, y: i32) {
                 Some(Control::Link) => {
                     st.settings.token_focus = false;
                     credentials::open_token_page();
+                }
+                Some(Control::HotkeyField) => {
+                    st.settings.token_focus = false;
+                    st.settings.hotkey_capture = true;
+                    st.settings.hotkey_message = None;
                 }
                 _ => {
                     st.settings.token_focus = false;
@@ -1169,6 +1234,8 @@ fn settings_control(g: &SettingsGeom, lx: i32, ly: i32) -> Option<Control> {
         Some(Control::Cancel)
     } else if point_in(a.link, lx, ly) {
         Some(Control::Link)
+    } else if point_in(g.hotkey_field, lx, ly) {
+        Some(Control::HotkeyField)
     } else {
         None
     }
@@ -1181,10 +1248,66 @@ pub fn on_wheel(hwnd: HWND, delta: i32) {
     invalidate(hwnd);
 }
 
+fn key_down(vk: u16) -> bool {
+    (unsafe { GetKeyState(vk as i32) }) < 0
+}
+
+fn is_modifier_vk(vk: u16) -> bool {
+    [
+        VK_SHIFT.0,
+        VK_CONTROL.0,
+        VK_MENU.0,
+        VK_LSHIFT.0,
+        VK_RSHIFT.0,
+        VK_LCONTROL.0,
+        VK_RCONTROL.0,
+        VK_LMENU.0,
+        VK_RMENU.0,
+        VK_LWIN.0,
+        VK_RWIN.0,
+    ]
+    .contains(&vk)
+}
+
 /// Keyboard handling before the default Esc-hides behaviour. Returns true
 /// if the key was consumed.
 pub fn on_keydown(hwnd: HWND, vk: u16) -> bool {
-    let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+    let capturing = with_state(|st| st.settings_open && st.settings.hotkey_capture);
+    if capturing {
+        if vk == VK_ESCAPE.0 {
+            with_state(|st| st.settings.hotkey_capture = false);
+            invalidate(hwnd);
+            return true;
+        }
+        if is_modifier_vk(vk) {
+            return true;
+        }
+        let Some(hotkey) = Hotkey::new(
+            key_down(VK_CONTROL.0),
+            key_down(VK_MENU.0),
+            key_down(VK_SHIFT.0),
+            vk as u32,
+        ) else {
+            return true;
+        };
+        let registered = unsafe { crate::panel::try_change_hotkey(hwnd, hotkey) };
+        with_state(|st| {
+            st.settings.hotkey_capture = false;
+            if registered {
+                st.settings.hotkey = hotkey;
+                st.settings.hotkey_message = if crate::config::save_hotkey(&hotkey) {
+                    None
+                } else {
+                    Some("No se pudo guardar el atajo")
+                };
+            } else {
+                st.settings.hotkey_message = Some("Ese atajo ya está en uso");
+            }
+        });
+        invalidate(hwnd);
+        return true;
+    }
+    let ctrl = key_down(VK_CONTROL.0);
     if !ctrl || vk != VK_V.0 {
         return false;
     }

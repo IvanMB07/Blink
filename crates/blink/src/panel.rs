@@ -7,6 +7,7 @@ use std::cell::Cell;
 use std::mem::size_of;
 use std::time::{Duration, Instant};
 
+use blink_core::Hotkey;
 use windows::core::{w, Error, Result, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -17,7 +18,8 @@ use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_ESCAPE,
+    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+    MOD_SHIFT, VK_ESCAPE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, GetWindowThreadProcessId,
@@ -25,8 +27,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, SetWindowPos, ShowWindow, HWND_TOPMOST, IDC_ARROW, SC_KEYMENU, SC_MOVE,
     SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_CLOSE,
     WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SYSCOMMAND, WNDCLASSEXW,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN,
+    WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::tray::{self, MenuCmd};
@@ -37,7 +39,9 @@ const PANEL_W: i32 = 360;
 const PANEL_H: i32 = 560;
 /// #191B20 as COLORREF (0x00BBGGRR).
 const BG: COLORREF = COLORREF(0x0020_1B19);
-const HOTKEY_ID: i32 = 1;
+/// Two ids alternate so a new hotkey is registered before the old one is
+/// released: a failed attempt can never leave the app without a hotkey.
+const HOTKEY_IDS: [i32; 2] = [1, 2];
 /// A tray click that arrives this soon after the panel hid itself on
 /// deactivation is the same click that closed it: do not reopen.
 const REOPEN_GUARD: Duration = Duration::from_millis(500);
@@ -47,6 +51,23 @@ const CLASS_NAME: PCWSTR = w!("BlinkPanel");
 thread_local! {
     static DEACTIVATED_AT: Cell<Option<Instant>> = const { Cell::new(None) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
+    static ACTIVE_HOTKEY_ID: Cell<i32> = const { Cell::new(HOTKEY_IDS[0]) };
+    static ACTIVE_HOTKEY: Cell<Hotkey> = const { Cell::new(Hotkey::DEFAULT) };
+    static HOTKEY_REGISTERED: Cell<bool> = const { Cell::new(false) };
+}
+
+fn hotkey_mods(hotkey: &Hotkey) -> HOT_KEY_MODIFIERS {
+    let mut mods = MOD_NOREPEAT;
+    if hotkey.ctrl {
+        mods |= MOD_CONTROL;
+    }
+    if hotkey.alt {
+        mods |= MOD_ALT;
+    }
+    if hotkey.shift {
+        mods |= MOD_SHIFT;
+    }
+    mods
 }
 
 pub unsafe fn create() -> Result<HWND> {
@@ -81,13 +102,40 @@ pub unsafe fn create() -> Result<HWND> {
     )
 }
 
-pub unsafe fn register_hotkey(hwnd: HWND) -> Result<()> {
-    RegisterHotKey(
-        Some(hwnd),
-        HOTKEY_ID,
-        MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-        u32::from(b'B'),
-    )
+pub unsafe fn register_hotkey(hwnd: HWND, hotkey: Hotkey) -> Result<()> {
+    RegisterHotKey(Some(hwnd), HOTKEY_IDS[0], hotkey_mods(&hotkey), hotkey.vk)?;
+    ACTIVE_HOTKEY_ID.set(HOTKEY_IDS[0]);
+    ACTIVE_HOTKEY.set(hotkey);
+    HOTKEY_REGISTERED.set(true);
+    Ok(())
+}
+
+pub fn active_hotkey() -> Hotkey {
+    ACTIVE_HOTKEY.get()
+}
+
+/// Registers `hotkey` under the spare id while the current one still works;
+/// only on success is the old one released. Returns false on conflict.
+pub unsafe fn try_change_hotkey(hwnd: HWND, hotkey: Hotkey) -> bool {
+    if HOTKEY_REGISTERED.get() && ACTIVE_HOTKEY.get() == hotkey {
+        return true;
+    }
+    let old_id = ACTIVE_HOTKEY_ID.get();
+    let new_id = HOTKEY_IDS
+        .iter()
+        .copied()
+        .find(|id| *id != old_id)
+        .unwrap_or(HOTKEY_IDS[1]);
+    if RegisterHotKey(Some(hwnd), new_id, hotkey_mods(&hotkey), hotkey.vk).is_err() {
+        return false;
+    }
+    if HOTKEY_REGISTERED.get() {
+        let _ = UnregisterHotKey(Some(hwnd), old_id);
+    }
+    ACTIVE_HOTKEY_ID.set(new_id);
+    ACTIVE_HOTKEY.set(hotkey);
+    HOTKEY_REGISTERED.set(true);
+    true
 }
 
 /// Panel rectangle: centred in the primary monitor's work area, sized by its
@@ -203,7 +251,7 @@ unsafe fn on_tray(hwnd: HWND, lparam: LPARAM) {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
-        WM_HOTKEY if wparam.0 as i32 == HOTKEY_ID => {
+        WM_HOTKEY if wparam.0 as i32 == ACTIVE_HOTKEY_ID.get() => {
             toggle(hwnd);
             LRESULT(0)
         }
@@ -240,7 +288,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             view::on_wheel(hwnd, (wparam.0 >> 16) as i16 as i32);
             LRESULT(0)
         }
-        WM_KEYDOWN => {
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
             if view::on_keydown(hwnd, wparam.0 as u16) {
                 LRESULT(0)
             } else if wparam.0 as u16 == VK_ESCAPE.0 {
@@ -254,6 +302,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             view::on_char(hwnd, wparam.0 as u32);
             LRESULT(0)
         }
+        WM_SYSCHAR => LRESULT(0),
         WM_ACTIVATE => {
             if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE && IsWindowVisible(hwnd).as_bool() {
                 DEACTIVATED_AT.set(Some(Instant::now()));
@@ -280,7 +329,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_DESTROY => {
-            let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID);
+            if HOTKEY_REGISTERED.get() {
+                let _ = UnregisterHotKey(Some(hwnd), ACTIVE_HOTKEY_ID.get());
+            }
             tray::remove(hwnd);
             PostQuitMessage(0);
             LRESULT(0)

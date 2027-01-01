@@ -6,6 +6,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod config;
+#[cfg(windows)]
 mod credentials;
 #[cfg(windows)]
 mod ico;
@@ -61,12 +63,19 @@ unsafe fn run() {
         }
     };
     tray::add(hwnd);
-    if panel::register_hotkey(hwnd).is_err() {
-        util::message_box(
-            "No se pudo registrar Ctrl+Alt+B (otra aplicación lo usa). \
-             Blink sigue disponible desde el icono de la bandeja.",
-            MB_ICONWARNING,
-        );
+    let hotkey = config::load_hotkey().unwrap_or(blink_core::Hotkey::DEFAULT);
+    if panel::register_hotkey(hwnd, hotkey).is_err() {
+        let fallback = blink_core::Hotkey::DEFAULT;
+        if hotkey == fallback || panel::register_hotkey(hwnd, fallback).is_err() {
+            util::message_box(
+                &format!(
+                    "No se pudo registrar {} (otra aplicación lo usa). \
+                     Blink sigue disponible desde el icono de la bandeja.",
+                    hotkey.label()
+                ),
+                MB_ICONWARNING,
+            );
+        }
     }
 
     let mut msg = MSG::default();
