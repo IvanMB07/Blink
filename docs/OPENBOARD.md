@@ -6,8 +6,7 @@ of truth; the board mirrors it.
 
 ## Board structure
 
-- **Board name:** the final product name once chosen in F0; until then,
-  `Todoist Widget (working title)`.
+- **Board name:** `Blink`.
 - **Columns:** `To Do`, `In Progress`, `Done`.
 - **Cards:** one per phase, titled exactly as in the roadmap:
   `F0 — Definition`, `F1 — Technical spike`, `F2 — Resident core`,

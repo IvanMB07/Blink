@@ -5,11 +5,14 @@ closed here when it has been validated, not merely preferred.
 
 ## D1 — Product name
 
-- **Status:** Open (Phase F0).
-- The name must not use the Todoist trademark and must not sound like an
-  official client. "Todoist Desktop" is discarded.
-- Candidates: **Peeklist**, **Todock**, **Glance**, **Hoy**.
-- The repository is renamed once the name is chosen.
+- **Status:** Decided, 2027-01-01: **Blink**.
+- One English word in the style of Asoma/Vistazo: a blink is the quick glance
+  the widget is built for — open, see the day, gone.
+- Rejected along the way: "Todoist Desktop" (sounds official, uses the
+  trademark), compound names such as TrayPeek/DayPeek (the author wanted a
+  single word), Peeklist and DayPeek (existing apps), Glance/Glimpse/Peek
+  (existing Windows tray/widget apps).
+- The repository and local folder are renamed to Blink to match.
 
 ## D2 — Product shape
 

@@ -1,6 +1,6 @@
 # Roadmap
 
-Delivery phases for the Todoist widget for Windows. Each phase is one card in
+Delivery phases for Blink, the Todoist tray widget for Windows. Each phase is one card in
 OpenBoard with the checklist below; this file is the source of truth and the
 board mirrors it (see [OPENBOARD.md](OPENBOARD.md)).
 
@@ -17,7 +17,7 @@ Working rules, as in Luma:
 
 Close the product definition before any code.
 
-- [ ] Choose the final name (candidates in DECISIONS.md) and rename the repo.
+- [x] Choose the final name: **Blink** (2027-01-01). Rename the repo to match.
 - [ ] Freeze the scope: Today, Upcoming, complete, quick add, postpone,
       open in Todoist. Nothing else in v1.
 - [ ] Mock-up of the popover panel (Today and Upcoming, light and dark),

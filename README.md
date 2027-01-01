@@ -1,8 +1,6 @@
-# Todoist Widget for Windows
+# Blink
 
-> **Working title.** The final name has not been chosen yet; see
-> [docs/DECISIONS.md](docs/DECISIONS.md). The repository will be renamed once
-> the name is decided.
+Your Todoist day, in a blink, from the Windows tray.
 
 A lightweight, resident Todoist widget for Windows, built with Rust. It lives
 in the system tray and opens as a small popover panel — click the tray icon or

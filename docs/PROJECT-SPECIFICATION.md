@@ -1,4 +1,4 @@
-# Todoist Widget for Windows — Project Specification
+# Blink — Project Specification
 
 - **Document status:** Draft 0.2
 - **Project status:** Requirements and technical discovery
@@ -7,7 +7,7 @@
 - **Data provider:** Todoist API v1
 
 > Draft 0.1 described a full desktop client with a main window, calendar and
-> project navigation. Draft 0.2 replaces that concept: the product is a
+> project navigation. Draft 0.2 replaces that concept: the product, Blink, is a
 > resident tray widget. Anything not listed here is out of scope until real
 > use justifies it.
 
@@ -204,5 +204,5 @@ Unless daily use later justifies it, the product will not implement:
 
 This is an independent, unofficial project. It is not developed, affiliated
 with, endorsed by or maintained by Doist. Todoist and related product names
-are trademarks of their respective owners. The final product name will not
-use the Todoist trademark.
+are trademarks of their respective owners. The product name, Blink, does not use
+the Todoist trademark.
