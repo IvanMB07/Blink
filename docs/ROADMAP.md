@@ -1,0 +1,109 @@
+# Roadmap
+
+Delivery phases for the Todoist widget for Windows. Each phase is one card in
+OpenBoard with the checklist below; this file is the source of truth and the
+board mirrors it (see [OPENBOARD.md](OPENBOARD.md)).
+
+Working rules, as in Luma:
+
+- A phase moves to **In Progress** when work on it starts, and to **Done**
+  only after its checklist is verified, not merely implemented.
+- Each work session moves only its own phase card.
+- Scope changes are edited here first, then reflected on the board.
+- Features not in a phase are not built. If daily use proves a need, it is
+  added to a phase or to the backlog below, explicitly.
+
+## F0 — Definition
+
+Close the product definition before any code.
+
+- [ ] Choose the final name (candidates in DECISIONS.md) and rename the repo.
+- [ ] Freeze the scope: Today, Upcoming, complete, quick add, postpone,
+      open in Todoist. Nothing else in v1.
+- [ ] Mock-up of the popover panel (Today and Upcoming, light and dark),
+      following the JustNotes design language.
+- [ ] Decide the default global hotkey.
+- [ ] Confirm the specification draft 0.2 as the working baseline.
+
+## F1 — Technical spike
+
+Validate the risky parts with throwaway prototypes and measurements.
+
+- [ ] Prototype tray icon + popover panel + global hotkey in Slint.
+- [ ] Prototype the same in native Windows UI (Win32 via `windows` crate).
+- [ ] Measure idle RAM, panel-open latency and binary size for both;
+      choose the UI framework from the data.
+- [ ] Verify Todoist API v1 against a test account: incremental sync with
+      `sync_token`, completing recurring tasks, floating dates vs datetimes,
+      time zones, priority mapping, quick-add parsing, rate limits.
+- [ ] Decide authentication for v1 (personal token) and what OAuth would
+      require before any public distribution.
+- [ ] Record the outcomes in DECISIONS.md.
+
+## F2 — Resident core
+
+The application shell, without task data yet.
+
+- [ ] Tray icon with context menu (open, refresh, settings, quit).
+- [ ] Popover panel: show/hide from tray and hotkey, `Esc` and outside
+      click to hide, no taskbar or Alt+Tab presence.
+- [ ] Configurable global hotkey with conflict handling.
+- [ ] Optional launch at Windows startup.
+- [ ] Credential storage in Windows secure storage; connect-account flow.
+- [ ] Minimal settings surface (account, hotkey, startup, theme).
+
+## F3 — Synchronization
+
+Data layer against the Todoist API v1.
+
+- [ ] Full sync on first run; incremental sync with persisted `sync_token`.
+- [ ] Local cache so the panel renders instantly on open.
+- [ ] Sync triggers: on open when stale, periodic while resident, manual.
+- [ ] Data model for Today (overdue separate) and Upcoming (grouped by day),
+      with correct date/time-zone handling.
+- [ ] Error handling: offline, rate limit, invalid credential; stale state
+      is visible in the UI.
+- [ ] Write path with confirmation and rollback on failure.
+
+## F4 — Usable widget
+
+First version worth using every day.
+
+- [ ] Today view: overdue group, today's tasks by time, priority visible
+      without colour alone.
+- [ ] Complete a task from the panel, recurring tasks included.
+- [ ] Empty, loading, offline/stale and error states.
+- [ ] Visual design applied from the F0 mock-up (JustNotes language).
+- [ ] Header with date and last successful sync.
+
+## F5 — Quick actions
+
+- [ ] Quick add input with natural-language parsing where supported.
+- [ ] Postpone a task to tomorrow in one action.
+- [ ] Upcoming view grouped by day.
+- [ ] Open a task in Todoist from the panel.
+
+## F6 — Windows polish
+
+- [ ] Panel placement for every taskbar position and multi-monitor setups.
+- [ ] DPI and text scaling; light/dark theme following Windows.
+- [ ] Keyboard navigation with visible focus for common actions.
+- [ ] Focus behaviour: panel takes focus on open, returns it on hide.
+- [ ] Idle CPU and memory re-measured; no busy polling.
+
+## F7 — Real use and release
+
+- [ ] One week of daily use by the author; log every time Todoist had to be
+      opened for something the widget should cover.
+- [ ] Fix what the week of use reveals; explicitly reject the rest.
+- [ ] Final RAM/latency measurements against the F1 targets.
+- [ ] Packaging: installer or portable build, decided in DECISIONS.md.
+- [ ] README with screenshots, licence chosen, repository renamed if pending.
+
+## Backlog (only if real use demands it)
+
+- Edit title/date/priority from the panel.
+- Filter by project or label.
+- Delete a task.
+- Notifications for tasks due soon.
+- OAuth for distribution to other users.

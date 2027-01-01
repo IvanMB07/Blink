@@ -1,42 +1,56 @@
-# Todoist Desktop
+# Todoist Widget for Windows
 
-A lightweight, minimal desktop client for Todoist on Windows, built with Rust.
+> **Working title.** The final name has not been chosen yet; see
+> [docs/DECISIONS.md](docs/DECISIONS.md). The repository will be renamed once
+> the name is decided.
 
-Todoist Desktop is intended to provide a quick overview of daily and upcoming tasks, with a small set of everyday task-management actions. It is a companion to Todoist, not a replacement for the official application.
+A lightweight, resident Todoist widget for Windows, built with Rust. It lives
+in the system tray and opens as a small popover panel — click the tray icon or
+press a global hotkey, glance at today, complete or add a task, and it
+disappears again. Think of the iPhone Todoist widget, but on the Windows
+desktop.
 
-> **Status:** Planning and requirements definition. No application implementation has started.
+It is a companion to Todoist, not a replacement for the official application.
+Todoist remains the source of truth for all task data.
 
-## Goals
+> **Status:** Planning and requirements definition. No application
+> implementation has started.
 
-- See what needs to be done today at a glance.
-- Review upcoming tasks and plan across days.
-- Access a calendar and a chronological daily agenda.
-- Perform common task actions without opening the official Todoist app.
-- Use either a full application window or a compact desktop window.
-- Keep Todoist as the source of truth for task data.
+## What it does
 
-## Planned experience
+- Opens instantly from the system tray or a configurable global hotkey.
+- Shows today's tasks at a glance, with overdue tasks kept clearly separate.
+- Shows upcoming tasks grouped by day.
+- Completes tasks, adds new ones quickly and postpones a task to tomorrow.
+- Opens a task in Todoist when more than a glance is needed.
+- Stays resident with minimal memory and CPU use.
 
-- **Full window:** navigation, planning views, project access and task details.
-- **Compact window:** a reduced view for checking the plan quickly.
-- **Task detail panel:** inspect and edit the selected task without cluttering the main list.
-- **Windows integration:** system-tray access and optional startup behaviour.
+## What it deliberately does not do
+
+No full application window, no calendar view, no project navigation, no task
+detail panel, no deletion, no multi-select and no drag-and-drop. Features are
+only added when real daily use proves they are missed, not in advance.
 
 ## Technology direction
 
 - Language: Rust.
 - Platform: Windows 10/11.
-- Data source: Todoist API.
-- UI framework: to be evaluated and selected during technical design.
+- Data source: Todoist API v1, using incremental sync.
+- UI framework: to be selected in Phase 1 by a measured spike
+  (Slint vs native Windows UI).
 
 ## Documentation
 
-The initial product specification is maintained in [docs/PROJECT-SPECIFICATION.md](docs/PROJECT-SPECIFICATION.md).
-
-## Project status
-
-This repository currently contains planning documentation only. The architecture, UI framework, API integration details and implementation plan must be validated before development begins.
+- [docs/PROJECT-SPECIFICATION.md](docs/PROJECT-SPECIFICATION.md) — product
+  specification, scope and requirements.
+- [docs/ROADMAP.md](docs/ROADMAP.md) — delivery phases F0–F7 with checklists;
+  the source of truth mirrored in OpenBoard.
+- [docs/DECISIONS.md](docs/DECISIONS.md) — open decisions and their options.
+- [docs/OPENBOARD.md](docs/OPENBOARD.md) — how the OpenBoard board is created
+  and kept in sync with the roadmap.
 
 ## Independence
 
-Todoist Desktop is an independent, unofficial project. It is not affiliated with, endorsed by or maintained by Doist. Todoist is a trademark of its respective owner.
+This is an independent, unofficial project. It is not affiliated with,
+endorsed by or maintained by Doist. Todoist is a trademark of its respective
+owner.

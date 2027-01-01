@@ -1,0 +1,63 @@
+# Decisions
+
+Open decisions and, once taken, the reasoning behind them. A decision is only
+closed here when it has been validated, not merely preferred.
+
+## D1 — Product name
+
+- **Status:** Open (Phase F0).
+- The name must not use the Todoist trademark and must not sound like an
+  official client. "Todoist Desktop" is discarded.
+- Candidates: **Peeklist**, **Todock**, **Glance**, **Hoy**.
+- The repository is renamed once the name is chosen.
+
+## D2 — Product shape
+
+- **Status:** Decided, 2027-01-01.
+- Resident tray widget with a popover panel, opened from the tray icon or a
+  global hotkey, in the spirit of the iPhone Todoist widget.
+- No full window, calendar, project navigation or detail panel. Features are
+  added only when daily use proves they are missed.
+
+## D3 — UI framework
+
+- **Status:** Open (Phase F1 spike).
+- Candidates: **Slint** (declarative, Fluent styling, tray support, stable
+  1.x API; licence is GPLv3 / royalty-free / paid, not MIT/Apache) vs
+  **native Windows UI** via the `windows` crate (lightest and most native,
+  in line with JustNotes, but more manual work for panel layout).
+- egui is not a candidate: its look is not native and tray/multi-window
+  behaviour would need extra work.
+- Decision criteria, measured on the author's machine: idle RAM, panel-open
+  latency, binary size, effort to match the F0 mock-up, licence fit.
+
+## D4 — Authentication
+
+- **Status:** Open (validate in Phase F1).
+- v1 for the author's own use: personal API token stored in Windows secure
+  credential storage.
+- Before any distribution to other users: OAuth 2.0 with the minimum scopes,
+  which needs an app registration and a redirect flow suitable for a desktop
+  app. A client secret must never be embedded in the binary.
+
+## D5 — Synchronization strategy
+
+- **Status:** Direction decided; details in Phase F3.
+- Todoist API v1 incremental sync with a persisted `sync_token`; full sync
+  only on first run or token invalidation. The legacy REST v2 and Sync v9
+  APIs were shut down in February 2026 and must not be used.
+- Cache renders instantly on open; sync on open when stale and periodically
+  while resident, respecting rate limits.
+
+## D6 — Default global hotkey
+
+- **Status:** Open (Phase F0).
+- Must not collide with common Windows or application shortcuts, and must be
+  user-configurable with conflict detection.
+
+## D7 — Packaging and licence
+
+- **Status:** Open (Phase F7).
+- Installer vs portable executable; licence choice interacts with D3
+  (Slint's licence terms) and with the author's other projects
+  (Stemal is GPL-3.0).

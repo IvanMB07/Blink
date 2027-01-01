@@ -1,25 +1,41 @@
-# Todoist Desktop — Project Specification
+# Todoist Widget for Windows — Project Specification
 
-- **Document status:** Draft 0.1
+- **Document status:** Draft 0.2
 - **Project status:** Requirements and technical discovery
 - **Target platform:** Windows 10 and Windows 11
 - **Implementation language:** Rust
-- **Data provider:** Todoist API
+- **Data provider:** Todoist API v1
+
+> Draft 0.1 described a full desktop client with a main window, calendar and
+> project navigation. Draft 0.2 replaces that concept: the product is a
+> resident tray widget. Anything not listed here is out of scope until real
+> use justifies it.
 
 ## 1. Product overview
 
-Todoist Desktop is a lightweight Windows desktop companion for Todoist. Its primary purpose is to let the user understand their workload at a glance—especially today's tasks and the next few days—and perform a limited set of common task-management actions.
+A small resident application that lives in the Windows system tray. Clicking
+the tray icon or pressing a global hotkey opens a compact popover panel,
+similar in spirit to the iPhone Todoist widget: today's tasks at a glance,
+the next few days one tab away, and a handful of quick actions. Pressing
+`Esc`, clicking outside or pressing the hotkey again hides the panel. There
+is no taskbar window and no full application window.
 
-The application is not intended to reproduce the complete Todoist product. Todoist remains the authoritative source of task data; Todoist Desktop provides an alternative desktop interface focused on visibility, quick access and minimal editing.
+Todoist remains the authoritative source of task data. The widget is a fast
+glance-and-act surface, not a task manager.
 
 ## 2. Product principles
 
-1. **At-a-glance first.** The current plan should be understandable immediately after opening the application.
-2. **Minimal interface.** Avoid unnecessary decoration, visual noise and controls.
-3. **Desktop-native character.** The application should feel at home on Windows rather than like a web page wrapped in a desktop window.
-4. **Todoist remains authoritative.** Local data may be cached, but successful changes must be reflected in Todoist.
-5. **Small, deliberate feature set.** Do not expand into a full task manager unless a real use case justifies it.
-6. **Consistent experience.** Full and compact windows must use the same application state and task data.
+1. **Glance first.** The panel answers "what do I have today?" immediately,
+   from cache, without waiting for the network.
+2. **Only what is used.** Every feature must earn its place through daily
+   use. Unused features are not built "just in case".
+3. **Resident and invisible.** Near-zero idle cost; it should be forgotten
+   until the hotkey is pressed.
+4. **Desktop-native character.** It should feel at home on Windows, following
+   the minimal design language of JustNotes, not like a web page in a frame.
+5. **Todoist remains authoritative.** Local data is a cache. A change is only
+   shown as done once Todoist confirms it, or is clearly marked pending.
+6. **One surface.** A single popover panel. No second window, no modes.
 
 ## 3. Target user and primary use cases
 
@@ -27,235 +43,166 @@ The initial target is a single user connecting their own Todoist account.
 
 Primary use cases:
 
-- Open the application and see today's outstanding tasks.
-- Review tasks scheduled for upcoming days.
-- Check the day's tasks in chronological order.
-- Browse tasks in a calendar.
-- Open a task's details and make a small edit.
-- Complete or reopen a task.
-- Create a task or move it to another date.
-- Keep a compact task view available while using other desktop applications.
+- Press the hotkey and see today's outstanding tasks, including what is
+  overdue.
+- Complete a task without opening Todoist.
+- Add a task quickly, with natural-language date parsing where the API
+  supports it.
+- Postpone a task to tomorrow in one action.
+- Check the next few days grouped by date.
+- Jump from a task into Todoist for anything beyond a quick action.
 
-Team collaboration, multi-account workflows and advanced productivity analytics are outside the initial scope.
+Team collaboration, multi-account workflows and analytics are out of scope.
 
-## 4. Product experience and navigation
+## 4. Product experience
 
-### 4.1 Main window
+### 4.1 Tray presence and popover behaviour
 
-The full application window is the primary workspace. The proposed structure is:
+- A system-tray icon is the application's permanent presence.
+- Left-click on the icon, or the global hotkey, toggles the popover panel.
+- The panel anchors near the tray / taskbar corner and must behave correctly
+  with the taskbar on any edge and on multi-monitor setups.
+- `Esc`, clicking outside the panel, or pressing the hotkey again hides it.
+- The panel does not appear in the taskbar or Alt+Tab.
+- Right-click on the tray icon offers a minimal menu: open, refresh,
+  settings, quit.
 
-- **Navigation sidebar:** planning views and the user's Todoist projects.
-- **Main content area:** content for the selected view.
-- **Task detail panel:** appears when a task is selected; supports inspection and editing.
-- **Status area:** synchronization state and last successful update, where useful.
+### 4.2 Panel layout
 
-The exact layout, window dimensions and responsive behaviour remain design decisions.
+- **Header:** current date and a compact sync state indicator.
+- **Tabs:** `Today` and `Upcoming`. No other views.
+- **Today:** overdue tasks in their own clearly labelled group, then today's
+  tasks ordered by time (tasks without a time grouped separately), with
+  priority shown without relying on colour alone.
+- **Upcoming:** future tasks grouped by day for the next few days.
+- **Quick add:** a single input at the top or bottom of the panel.
+- **Task row actions:** complete, postpone to tomorrow, open in Todoist.
+  Nothing else until use proves a need.
 
-### 4.2 Compact window
+Exact dimensions, typography and spacing are design decisions for Phase 0,
+using JustNotes as the visual reference: minimal, clean, subtle separators,
+limited colour used only for meaningful states.
 
-The application must also support a compact window intended for quick consultation while other applications are in use.
+### 4.3 Settings
 
-The compact window should reuse the same data and application logic as the main window. It should not be a separate application or maintain independent task state.
+Settings are kept to the minimum and may start as a small separate window or
+a section of the panel:
 
-The exact contents and controls of compact mode remain to be specified. The minimum expected use is quick consultation of today's tasks; completing a task is a candidate interaction.
-
-### 4.3 Visual direction
-
-The visual reference is the design language and general philosophy of JustNotes:
-
-- Minimal, clean and restrained.
-- Clear typography and information hierarchy.
-- Consistent spacing and alignment.
-- Subtle separators rather than excessive borders or cards.
-- Limited use of colour, primarily for meaningful task states and priorities.
-- Native-feeling Windows controls and window behaviour.
-
-The supplied Todoist Desktop mock-up is a layout reference, not a requirement to reproduce Todoist's branding or exact interface. The UI should be designed specifically for this project.
-
-### 4.4 Task detail and editing
-
-Selecting a task should expose its details in a side panel. The panel should keep the main task list visible and avoid opening a separate dialog for every ordinary edit.
-
-The initial editing scope is limited to the fields required by the agreed product scope: title, description, due date/time and priority. The final field set must be checked against the Todoist API before implementation.
+- Todoist account connection.
+- Global hotkey.
+- Launch at Windows startup (optional, off by default).
+- Theme: follow Windows, light or dark.
 
 ## 5. Functional requirements
 
-The priorities below describe the proposed delivery order, not a claim that every feature is already technically validated.
-
-### 5.1 Planning and task visibility
-
-| ID | Requirement | Priority |
+| ID | Requirement | Phase |
 |---|---|---|
-| FR-001 | Provide a Today view showing outstanding tasks for the current day, including available time and priority information. | Core |
-| FR-002 | Provide an Upcoming view grouping future tasks by date. | Core |
-| FR-003 | Provide a daily agenda ordered chronologically, distinguishing tasks without a specified time. | Core |
-| FR-004 | Provide a calendar view. Monthly and weekly presentation are still to be decided. | Core |
-| FR-005 | Display overdue outstanding tasks clearly without misrepresenting them as tasks scheduled for today. | Core |
-| FR-006 | Allow navigation to the user's Todoist projects. | Core |
+| FR-001 | Tray icon toggles the popover panel; panel hides on `Esc`, outside click or hotkey. | F2 |
+| FR-002 | Configurable global hotkey toggles the panel from any application. | F2 |
+| FR-003 | Optional launch at Windows startup. | F2 |
+| FR-004 | Secure storage of the Todoist credential; never in plaintext config or logs. | F2 |
+| FR-010 | Incremental sync with the Todoist API v1 (`sync_token`), with a local cache for instant opening. | F3 |
+| FR-011 | Today view: overdue group separate from today's tasks; time and priority visible. | F4 |
+| FR-012 | Complete a task, including correct handling of recurring tasks. | F4 |
+| FR-013 | Empty, loading, offline/stale and error states are explicit and honest. | F4 |
+| FR-020 | Quick add of a task from the panel. | F5 |
+| FR-021 | Postpone a task to tomorrow in one action. | F5 |
+| FR-022 | Upcoming view grouped by day. | F5 |
+| FR-023 | Open a task in Todoist from the panel. | F5 |
+| FR-030 | Correct panel placement for taskbar position, DPI scaling and multiple monitors. | F6 |
+| FR-031 | Keyboard navigation for the common actions, with visible focus. | F6 |
 
-### 5.2 Task operations
-
-| ID | Requirement | Priority |
-|---|---|---|
-| FR-010 | Complete a task. | Core |
-| FR-011 | Reopen a completed task, where supported by the API. | Core |
-| FR-012 | Create a task. | Core |
-| FR-013 | Edit a task's title, description, due date/time and priority, subject to API support. | Core |
-| FR-014 | Reschedule a task by changing its due date/time. | Core |
-| FR-015 | Delete a task, with an explicit confirmation step. | Later / proposed |
-| FR-016 | Display task details in a side panel. | Core |
-
-### 5.3 Organisation and navigation
-
-| ID | Requirement | Priority |
-|---|---|---|
-| FR-020 | Provide a navigation sidebar for planning views and projects. | Core |
-| FR-021 | Sort tasks by date and priority initially. | Core |
-| FR-022 | Support additional sorting options such as name and project. | Later |
-| FR-023 | Group tasks by date initially, with project, priority and label grouping as possible extensions. | Later |
-| FR-024 | Support multi-select task operations. | Later |
-| FR-025 | Support drag-and-drop task rescheduling or movement between appropriate dates/sections. | Later |
-
-### 5.4 Windows integration
-
-| ID | Requirement | Priority |
-|---|---|---|
-| FR-030 | Provide both a full window and a compact window. | Core |
-| FR-031 | Provide access through the Windows system tray. | Core |
-| FR-032 | Support optional launch at Windows startup. | Core |
-| FR-033 | Allow manual refresh and automatic refresh. | Core |
-| FR-034 | Show synchronization status and the last successful update. | Core |
+Manual and automatic refresh are part of FR-010: sync on panel open and
+periodically while resident, respecting API rate limits, with the last
+successful sync visible in the header.
 
 ## 6. Non-functional requirements
 
 ### 6.1 Performance and resource use
 
-- The application should remain lightweight and responsive during ordinary use.
-- The UI should not block while network requests are in progress.
-- Refresh operations should avoid unnecessary API requests.
-- Resource use must be measured on representative builds; no RAM or disk-size target has yet been established.
+Targets to validate in the Phase 1 spike and Phase 7 dogfooding; they are
+goals, not yet measurements:
+
+- Idle memory in the same order as other resident utilities of the author
+  (Stemal idles at roughly 13 MB): aim below 40 MB, hard ceiling to be set
+  after the spike.
+- Panel visible in under 100 ms from hotkey press, rendered from cache.
+- Effectively zero idle CPU; no busy polling.
+- The UI never blocks on network requests.
 
 ### 6.2 Reliability and data consistency
 
-- Todoist is the source of truth.
-- The application may keep a local cache for faster rendering and temporary offline viewing.
-- A cached view must be identifiable as potentially stale when synchronization has failed.
-- Failed writes must be reported; the UI must not imply that a change succeeded before the API confirms it.
-- Concurrent changes made in Todoist or another client must be reconciled on refresh.
-- Destructive operations must have clear confirmation and error handling.
+- Todoist is the source of truth; the cache may be stale and must say so when
+  sync fails.
+- Failed writes are reported; the UI must not imply success before the API
+  confirms it.
+- Changes made in Todoist or another client are reconciled on the next sync.
+- Recurring tasks, floating dates vs datetimes, time zones and priority
+  mapping are explicitly tested against the API in Phase 1, not assumed.
 
 ### 6.3 Security and privacy
 
-- The Todoist access token must not be stored in source code, logs or plaintext configuration files.
-- Secure local credential storage on Windows must be evaluated during technical design.
-- Network communication with Todoist must use HTTPS.
-- Logs should avoid task content and credentials unless there is a specific, justified diagnostic need.
-- The application should request only the access needed for its intended functionality.
+- The Todoist credential is stored in Windows secure credential storage,
+  never in source code, logs or plaintext files.
+- All communication with Todoist uses HTTPS.
+- Logs avoid task content and credentials.
+- Authentication starts with a personal API token for the author's own use.
+  OAuth is required before distributing the app to other users; that decision
+  is recorded in [DECISIONS.md](DECISIONS.md).
 
 ### 6.4 Accessibility and usability
 
-- Support keyboard navigation for common actions.
-- Use clear focus indicators and meaningful control labels.
-- Do not rely on colour alone to communicate priority or task state.
-- Respect Windows text scaling and display scaling where supported by the selected UI framework.
+- Keyboard operation for opening, completing and adding tasks.
+- Priority and overdue state are never communicated by colour alone.
+- Windows text and display scaling are respected.
 
 ## 7. Data and synchronization model
 
-Todoist is the authoritative task store. Todoist Desktop is a client.
+1. On startup, load the local cache so the first panel open is instant.
+2. Sync incrementally with the Todoist API v1 using the stored `sync_token`;
+   a full sync only happens on first run or when the token is invalidated.
+3. Sync again when the panel opens if the data is older than a short
+   threshold, and periodically while resident at a conservative interval.
+4. Apply task actions through the API and reflect them as successful only
+   after confirmation; on failure, revert the row and show the error.
+5. Handle rate limiting, connectivity loss and authentication errors with
+   visible, honest states.
 
-The proposed synchronization behaviour is:
+The cache storage technology is an open decision for Phase 3; it must stay
+small and simple.
 
-1. Load the most recent local cache, if one exists.
-2. Retrieve current data from the Todoist API.
-3. Update the UI as fresh data becomes available.
-4. Allow the user to request a manual refresh.
-5. Refresh periodically while the application is running.
-6. Apply task changes through the API and reflect them as successful only after confirmation.
+## 8. Delivery phases
 
-The automatic refresh interval has not yet been selected. The application must respect API limits and handle rate limiting, connectivity failures and authentication errors.
+Phases F0–F7 are defined with checklists in [ROADMAP.md](ROADMAP.md) and
+mirrored as cards in OpenBoard (see [OPENBOARD.md](OPENBOARD.md)). In short:
+definition, technical spike, resident core, synchronization, usable widget,
+quick actions, Windows polish, and real-world use plus release.
 
-A local cache is optional at the implementation level; its storage technology and invalidation strategy remain open design decisions.
+## 9. Out of scope
 
-## 8. Proposed delivery phases
+Unless daily use later justifies it, the product will not implement:
 
-### Phase 0 — Discovery and specification
+- A full application window or a replacement for Todoist.
+- Calendar or agenda views, project/section/label navigation or filtering.
+- Task detail editing beyond quick add and postpone.
+- Task deletion, multi-select, drag-and-drop, configurable sorting/grouping.
+- Comments, attachments, activity feeds, karma or analytics.
+- Multiple accounts, team features, mobile clients or cross-platform support.
+- A local task database competing with Todoist as the source of truth.
 
-- Confirm supported Todoist API operations and data models.
-- Select the Rust UI framework.
-- Define full-window and compact-window behaviour.
-- Define credential storage and synchronization strategy.
-- Turn this draft into an implementation-ready specification.
+## 10. Acceptance criteria for the first usable release
 
-### Phase 1 — Core client
+- The panel opens from tray and hotkey, instantly, showing cached data.
+- Today and Upcoming reflect the connected Todoist account after sync.
+- Completing, adding and postponing tasks is reflected in Todoist.
+- Network failures and rejected changes are visible, never silent.
+- Idle resource use is measured and within the ceiling set after the spike.
+- The author uses it daily for at least a week without needing to open
+  Todoist for the covered actions.
 
-- Connect a Todoist account securely.
-- Retrieve and display tasks.
-- Implement Today and Upcoming views.
-- Implement task completion and basic task details.
-- Implement basic creation, editing and rescheduling.
-- Add refresh and synchronization status.
+## 11. Project independence
 
-### Phase 2 — Desktop experience
-
-- Add daily agenda and calendar.
-- Add project navigation and the complete detail panel.
-- Add compact-window mode.
-- Add system-tray integration and startup preference.
-- Refine visual design and keyboard behaviour.
-
-### Phase 3 — Extended interactions
-
-- Add deletion if not already included in the core release.
-- Add further sorting and grouping.
-- Evaluate multi-select and drag-and-drop.
-- Consider additional desktop conveniences based on actual use.
-
-The phases are a proposed order and may be adjusted after API and framework validation.
-
-## 9. Technical direction and open decisions
-
-| Topic | Current direction | Status |
-|---|---|---|
-| Language | Rust | Selected |
-| Platform | Windows 10/11 | Selected |
-| Task provider | Todoist API | Selected; endpoint capabilities to verify |
-| UI framework | Slint, egui or native Windows UI are candidates | Open |
-| Local persistence | Optional cache | Open |
-| Credential storage | Windows secure credential storage | To validate |
-| Compact window | Shared application state with the main window | Direction selected; behaviour open |
-| Auto-refresh interval | Periodic refresh | Open |
-| Calendar modes | Monthly and/or weekly | Open |
-| Startup behaviour | User-configurable | Direction selected |
-| Licensing | Not selected | Open |
-
-No UI framework or API endpoint should be treated as final until it has been checked against the requirements and current official documentation.
-
-## 10. Out of scope for the initial product
-
-Unless later justified, the initial product will not attempt to implement:
-
-- A complete replacement for Todoist.
-- Team administration and collaboration workflows.
-- Multiple Todoist accounts.
-- Full parity with all Todoist filters and advanced search.
-- Comments, attachments and activity feeds.
-- Karma, productivity analytics and gamification.
-- A separate task database that competes with Todoist as the source of truth.
-- Mobile clients or cross-platform support.
-
-## 11. Acceptance criteria for the first usable release
-
-The first usable release should meet these observable conditions:
-
-- The user can authenticate with their Todoist account without embedding credentials in the application.
-- The Today and Upcoming views display data retrieved from the connected account.
-- Task completion and the agreed basic task operations are reflected in Todoist.
-- Network failures and rejected changes are visible to the user.
-- The application can refresh data manually and automatically.
-- The main interface remains responsive while synchronization is in progress.
-- The application provides a clear path to inspect and edit a task.
-- No local-only task change is presented as successfully synchronized.
-
-## 12. Project independence
-
-Todoist Desktop is an independent, unofficial project. It is not developed, affiliated with, endorsed by or maintained by Doist. Todoist and related product names are trademarks of their respective owners.
+This is an independent, unofficial project. It is not developed, affiliated
+with, endorsed by or maintained by Doist. Todoist and related product names
+are trademarks of their respective owners. The final product name will not
+use the Todoist trademark.
