@@ -15,8 +15,12 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_V,
+};
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+
+use crate::{credentials, util};
 
 const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     COLORREF((r as u32) | ((g as u32) << 8) | ((b as u32) << 16))
@@ -28,6 +32,9 @@ const BORDER: COLORREF = rgb(0x30, 0x34, 0x3C);
 const TEXT: COLORREF = rgb(0xEC, 0xEE, 0xF2);
 const MUTED: COLORREF = rgb(0x92, 0x98, 0xA3);
 const ACCENT: COLORREF = rgb(0xFF, 0x7B, 0x1D);
+const ACCENT_HOVER: COLORREF = rgb(0xFF, 0x8D, 0x3D);
+const BORDER_HOVER: COLORREF = rgb(0x45, 0x4B, 0x57);
+const HOVER: COLORREF = rgb(0x2E, 0x33, 0x3D);
 
 const DAYS: [&str; 7] = [
     "lunes",
@@ -64,11 +71,27 @@ enum Tab {
 enum Control {
     Back,
     Gear,
+    TokenField,
+    Save,
+    Replace,
+    Delete,
+    Cancel,
+    Link,
+}
+
+#[derive(Default)]
+struct SettingsState {
+    token_saved: bool,
+    token_input: String,
+    token_editing: bool,
+    token_focus: bool,
+    token_status: Option<&'static str>,
 }
 
 struct State {
     tab: Tab,
     settings_open: bool,
+    settings: SettingsState,
     hover_control: Option<Control>,
     hover_row: Option<usize>,
     scroll: i32,
@@ -194,6 +217,7 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
             State {
                 tab: Tab::Today,
                 settings_open: false,
+                settings: SettingsState::default(),
                 hover_control: None,
                 hover_row: None,
                 scroll: 0,
@@ -217,13 +241,20 @@ pub fn reset_on_show() {
 
 /// Opens the settings view inside the panel, keeping the current tab for
 /// when the user goes back.
+fn refresh_settings(st: &mut State) {
+    st.settings_open = true;
+    st.scroll = 0;
+    st.hover_row = None;
+    st.hover_control = None;
+    st.settings.token_saved = credentials::has_token();
+    st.settings.token_input.clear();
+    st.settings.token_editing = false;
+    st.settings.token_focus = false;
+    st.settings.token_status = None;
+}
+
 pub fn open_settings() {
-    with_state(|st| {
-        st.settings_open = true;
-        st.scroll = 0;
-        st.hover_row = None;
-        st.hover_control = None;
-    });
+    with_state(refresh_settings);
 }
 
 struct Painter {
@@ -233,6 +264,15 @@ struct Painter {
 impl Painter {
     fn s(&self, v: i32) -> i32 {
         (v as f32 * self.scale).round() as i32
+    }
+    /// Scales a logical-coordinate rectangle to device pixels.
+    fn r(&self, r: RECT) -> RECT {
+        rect(
+            self.s(r.left),
+            self.s(r.top),
+            self.s(r.right),
+            self.s(r.bottom),
+        )
     }
     unsafe fn fill(&self, r: RECT, color: COLORREF) {
         let brush = CreateSolidBrush(color);
@@ -395,23 +435,167 @@ const ROW_H: i32 = 40;
 const GROUP_H: i32 = 30;
 const QUICK_H: i32 = 52;
 
-unsafe fn section_label(p: &Painter, label: &str, x: i32, w: i32, y: i32) -> i32 {
+fn point_in(r: RECT, x: i32, y: i32) -> bool {
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+struct AccountGeom {
+    field: Option<RECT>,
+    save: Option<RECT>,
+    saved_text: Option<RECT>,
+    replace: Option<RECT>,
+    delete: Option<RECT>,
+    cancel: Option<RECT>,
+    link: RECT,
+    status: RECT,
+}
+
+struct SettingsGeom {
+    back: RECT,
+    account_label_y: i32,
+    account: AccountGeom,
+    atajo_label_y: i32,
+    inicio_label_y: i32,
+}
+
+fn settings_geom(lw: i32, s: &SettingsState) -> SettingsGeom {
+    let left = 18;
+    let right = (lw - 18).max(left + 1);
+    let account_label_y = 58;
+    let top = account_label_y + 20;
+    let saved = s.token_saved && !s.token_editing;
+    let account = if saved {
+        let buttons_top = top + 24;
+        let link_top = buttons_top + 28 + 8;
+        AccountGeom {
+            field: None,
+            save: None,
+            saved_text: Some(rect(left, top, right, top + 18)),
+            replace: Some(rect(left, buttons_top, left + 78, buttons_top + 28)),
+            delete: Some(rect(
+                left + 86,
+                buttons_top,
+                left + 86 + 64,
+                buttons_top + 28,
+            )),
+            cancel: None,
+            link: rect(left, link_top, left + 190, link_top + 16),
+            status: rect(left + 190, link_top, right, link_top + 16),
+        }
+    } else {
+        let field = rect(left, top, right - 84, top + 36);
+        let save = rect(right - 76, top, right, top + 36);
+        let link_top = top + 36 + 8;
+        let cancel = s
+            .token_editing
+            .then(|| rect(right - 62, link_top, right, link_top + 16));
+        let status_right = if s.token_editing { right - 70 } else { right };
+        AccountGeom {
+            field: Some(field),
+            save: Some(save),
+            saved_text: None,
+            replace: None,
+            delete: None,
+            cancel,
+            link: rect(left, link_top, left + 190, link_top + 16),
+            status: rect(
+                left + 190,
+                link_top,
+                status_right.max(left + 190),
+                link_top + 16,
+            ),
+        }
+    };
+    let row = account.save.or(account.delete).unwrap_or(RECT {
+        bottom: top + 36,
+        ..Default::default()
+    });
+    let account_bottom = row.bottom + 24;
+    let atajo_label_y = account_bottom + 16;
+    let inicio_label_y = atajo_label_y + 92;
+    SettingsGeom {
+        back: rect(18, 10, 86, 44),
+        account_label_y,
+        account,
+        atajo_label_y,
+        inicio_label_y,
+    }
+}
+
+unsafe fn draw_section_label(p: &Painter, label: &str, lw: i32, y: i32) {
     p.text(
         label,
-        rect(x, y, w, y + p.s(14)),
+        p.r(rect(18, y, lw - 18, y + 14)),
         MUTED,
         11,
         true,
         DT_LEFT | DT_VCENTER,
     );
-    y + p.s(18)
+}
+
+unsafe fn draw_input(
+    p: &Painter,
+    r: RECT,
+    text: &str,
+    placeholder: &str,
+    focused: bool,
+    hovered: bool,
+) {
+    let border = if focused {
+        ACCENT
+    } else if hovered {
+        BORDER_HOVER
+    } else {
+        BORDER
+    };
+    let pr = p.r(r);
+    p.round(pr, p.s(8), SURFACE2, border);
+    let inner = rect(pr.left + p.s(12), pr.top, pr.right - p.s(10), pr.bottom);
+    if text.is_empty() {
+        p.text(placeholder, inner, MUTED, 13, false, DT_LEFT | DT_VCENTER);
+    } else {
+        p.text(
+            text,
+            inner,
+            TEXT,
+            13,
+            false,
+            DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+        );
+    }
+}
+
+unsafe fn draw_button(p: &Painter, r: RECT, label: &str, primary: bool, hovered: bool) {
+    let fill = if primary {
+        if hovered {
+            ACCENT_HOVER
+        } else {
+            ACCENT
+        }
+    } else if hovered {
+        HOVER
+    } else {
+        SURFACE2
+    };
+    let border = if primary { fill } else { BORDER };
+    let text_color = if primary { BG } else { TEXT };
+    let pr = p.r(r);
+    p.round(pr, p.s(8), fill, border);
+    p.text(label, pr, text_color, 13, primary, DT_CENTER | DT_VCENTER);
 }
 
 unsafe fn draw_settings(p: &Painter, st: &State, w: i32, h: i32) {
     p.fill(rect(0, 0, w, h), BG);
     let pad = p.s(18);
-    let back_hover = st.hover_control == Some(Control::Back);
-    let back_color = if back_hover { TEXT } else { MUTED };
+    let lw = (w as f32 / p.scale).round() as i32;
+    let g = settings_geom(lw, &st.settings);
+    let hover = st.hover_control;
+
+    let back_color = if hover == Some(Control::Back) {
+        TEXT
+    } else {
+        MUTED
+    };
     let cy = p.s(27);
     let ax = pad + p.s(6);
     p.line(ax + p.s(8), cy, ax, cy, back_color, p.s(2).max(1));
@@ -419,7 +603,7 @@ unsafe fn draw_settings(p: &Painter, st: &State, w: i32, h: i32) {
     p.line(ax + p.s(5), cy + p.s(5), ax, cy, back_color, p.s(2).max(1));
     p.text(
         "Volver",
-        rect(pad + p.s(18), p.s(14), pad + p.s(66), p.s(40)),
+        p.r(rect(36, 14, 84, 40)),
         back_color,
         12,
         false,
@@ -427,7 +611,7 @@ unsafe fn draw_settings(p: &Painter, st: &State, w: i32, h: i32) {
     );
     p.text(
         "Ajustes",
-        rect(pad + p.s(74), p.s(14), w - pad, p.s(40)),
+        p.r(rect(92, 14, lw - 18, 40)),
         TEXT,
         19,
         true,
@@ -435,10 +619,81 @@ unsafe fn draw_settings(p: &Painter, st: &State, w: i32, h: i32) {
     );
     p.line(pad, p.s(50), w - pad, p.s(50), BORDER, 1);
 
-    let mut y = p.s(60);
-    for label in ["CUENTA", "ATAJO", "INICIO"] {
-        y = section_label(p, label, pad, w - pad, y) + p.s(44);
+    draw_section_label(p, "CUENTA", lw, g.account_label_y);
+    let a = &g.account;
+    let saved = st.settings.token_saved && !st.settings.token_editing;
+    if saved {
+        if let Some(r) = a.saved_text {
+            p.text(
+                "Token guardado",
+                p.r(r),
+                TEXT,
+                13,
+                false,
+                DT_LEFT | DT_VCENTER,
+            );
+        }
+        if let Some(r) = a.replace {
+            draw_button(p, r, "Sustituir", false, hover == Some(Control::Replace));
+        }
+        if let Some(r) = a.delete {
+            draw_button(p, r, "Borrar", false, hover == Some(Control::Delete));
+        }
+    } else if let (Some(field), Some(save)) = (a.field, a.save) {
+        let masked: String = st
+            .settings
+            .token_input
+            .chars()
+            .map(|_| '\u{2022}')
+            .collect();
+        let placeholder = if st.settings.token_editing {
+            "Pega el nuevo token"
+        } else {
+            "Pega tu token"
+        };
+        draw_input(
+            p,
+            field,
+            &masked,
+            placeholder,
+            st.settings.token_focus,
+            hover == Some(Control::TokenField),
+        );
+        draw_button(p, save, "Guardar", true, hover == Some(Control::Save));
     }
+    let link_color = if hover == Some(Control::Link) {
+        TEXT
+    } else {
+        MUTED
+    };
+    p.text(
+        "Dónde consigo mi token",
+        p.r(a.link),
+        link_color,
+        12,
+        false,
+        DT_LEFT | DT_VCENTER,
+    );
+    if let Some(cancel) = a.cancel {
+        let color = if hover == Some(Control::Cancel) {
+            TEXT
+        } else {
+            MUTED
+        };
+        p.text(
+            "Cancelar",
+            p.r(cancel),
+            color,
+            12,
+            false,
+            DT_RIGHT | DT_VCENTER,
+        );
+    }
+    if let Some(msg) = st.settings.token_status {
+        p.text(msg, p.r(a.status), ACCENT, 12, false, DT_RIGHT | DT_VCENTER);
+    }
+    draw_section_label(p, "ATAJO", lw, g.atajo_label_y);
+    draw_section_label(p, "INICIO", lw, g.inicio_label_y);
 }
 
 unsafe fn draw(p: &Painter, st: &State, w: i32, h: i32) {
@@ -743,13 +998,13 @@ pub fn on_mouse_move(hwnd: HWND, x: i32, y: i32) {
         let _ = GetClientRect(hwnd, &mut client);
     }
     let w = client.right;
+    let lx = (x as f32 / dpi).round() as i32;
+    let ly = (y as f32 / dpi).round() as i32;
+    let lw = (w as f32 / dpi).round() as i32;
     let changed = with_state(|st| {
         if st.settings_open {
-            let control = if x >= s(18) && x <= s(86) && y >= s(10) && y <= s(44) {
-                Some(Control::Back)
-            } else {
-                None
-            };
+            let g = settings_geom(lw, &st.settings);
+            let control = settings_control(&g, lx, ly);
             let changed = st.hover_control != control;
             st.hover_control = control;
             st.hover_row = None;
@@ -796,19 +1051,74 @@ pub fn on_click(hwnd: HWND, x: i32, y: i32) {
         let _ = GetClientRect(hwnd, &mut client);
     }
     let w = client.right;
+    let lx = (x as f32 / dpi).round() as i32;
+    let ly = (y as f32 / dpi).round() as i32;
+    let lw = (w as f32 / dpi).round() as i32;
     with_state(|st| {
         if st.settings_open {
-            if x >= s(18) && x <= s(86) && y >= s(10) && y <= s(44) {
-                st.settings_open = false;
-                st.hover_control = None;
+            let g = settings_geom(lw, &st.settings);
+            match settings_control(&g, lx, ly) {
+                Some(Control::Back) => {
+                    st.settings_open = false;
+                    st.settings.token_input.clear();
+                    st.settings.token_editing = false;
+                    st.settings.token_focus = false;
+                    st.settings.token_status = None;
+                    st.hover_control = None;
+                }
+                Some(Control::TokenField) => {
+                    st.settings.token_focus = true;
+                }
+                Some(Control::Save) => {
+                    let token = st.settings.token_input.trim().to_string();
+                    if !token.is_empty() {
+                        if credentials::save_token(&token) {
+                            st.settings.token_saved = true;
+                            st.settings.token_editing = false;
+                            st.settings.token_focus = false;
+                            st.settings.token_input.clear();
+                            st.settings.token_status = Some("Guardado");
+                        } else {
+                            st.settings.token_status = Some("No se pudo guardar");
+                        }
+                    }
+                }
+                Some(Control::Replace) => {
+                    st.settings.token_editing = true;
+                    st.settings.token_input.clear();
+                    st.settings.token_focus = true;
+                    st.settings.token_status = None;
+                }
+                Some(Control::Delete) => {
+                    let _ = credentials::delete_token();
+                    st.settings.token_saved = credentials::has_token();
+                    st.settings.token_input.clear();
+                    if st.settings.token_saved {
+                        st.settings.token_status = Some("No se pudo borrar");
+                    } else {
+                        st.settings.token_editing = false;
+                        st.settings.token_focus = false;
+                        st.settings.token_status = Some("Token borrado");
+                    }
+                }
+                Some(Control::Cancel) => {
+                    st.settings.token_editing = false;
+                    st.settings.token_input.clear();
+                    st.settings.token_focus = false;
+                    st.settings.token_status = None;
+                }
+                Some(Control::Link) => {
+                    st.settings.token_focus = false;
+                    credentials::open_token_page();
+                }
+                _ => {
+                    st.settings.token_focus = false;
+                }
             }
             return;
         }
         if x >= w - s(18) - s(26) && x <= w - s(18) && y >= s(10) && y <= s(44) {
-            st.settings_open = true;
-            st.scroll = 0;
-            st.hover_row = None;
-            st.hover_control = None;
+            refresh_settings(st);
             return;
         }
         // Tabs.
@@ -843,9 +1153,87 @@ pub fn on_click(hwnd: HWND, x: i32, y: i32) {
     invalidate(hwnd);
 }
 
+fn settings_control(g: &SettingsGeom, lx: i32, ly: i32) -> Option<Control> {
+    let a = &g.account;
+    if point_in(g.back, lx, ly) {
+        Some(Control::Back)
+    } else if a.field.is_some_and(|r| point_in(r, lx, ly)) {
+        Some(Control::TokenField)
+    } else if a.save.is_some_and(|r| point_in(r, lx, ly)) {
+        Some(Control::Save)
+    } else if a.replace.is_some_and(|r| point_in(r, lx, ly)) {
+        Some(Control::Replace)
+    } else if a.delete.is_some_and(|r| point_in(r, lx, ly)) {
+        Some(Control::Delete)
+    } else if a.cancel.is_some_and(|r| point_in(r, lx, ly)) {
+        Some(Control::Cancel)
+    } else if point_in(a.link, lx, ly) {
+        Some(Control::Link)
+    } else {
+        None
+    }
+}
+
 pub fn on_wheel(hwnd: HWND, delta: i32) {
     with_state(|st| {
         st.scroll = (st.scroll - delta / 2).max(0);
     });
     invalidate(hwnd);
+}
+
+/// Keyboard handling before the default Esc-hides behaviour. Returns true
+/// if the key was consumed.
+pub fn on_keydown(hwnd: HWND, vk: u16) -> bool {
+    let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+    if !ctrl || vk != VK_V.0 {
+        return false;
+    }
+    let mut handled = false;
+    let changed = with_state(|st| {
+        if !st.settings_open || !st.settings.token_focus {
+            return false;
+        }
+        handled = true;
+        if let Some(text) = unsafe { util::clipboard_text() } {
+            let mut changed = false;
+            for ch in text
+                .chars()
+                .filter(|c| !c.is_control() && !c.is_whitespace())
+            {
+                if st.settings.token_input.len() < 512 {
+                    st.settings.token_input.push(ch);
+                    changed = true;
+                }
+            }
+            return changed;
+        }
+        false
+    });
+    if changed {
+        invalidate(hwnd);
+    }
+    handled
+}
+
+/// Character input for the custom-drawn token field.
+pub fn on_char(hwnd: HWND, ch: u32) {
+    let changed = with_state(|st| {
+        if !st.settings_open || !st.settings.token_focus {
+            return false;
+        }
+        if ch == 8 {
+            return st.settings.token_input.pop().is_some();
+        }
+        let Some(c) = char::from_u32(ch) else {
+            return false;
+        };
+        if c.is_control() || st.settings.token_input.len() >= 512 {
+            return false;
+        }
+        st.settings.token_input.push(c);
+        true
+    });
+    if changed {
+        invalidate(hwnd);
+    }
 }

@@ -1,6 +1,9 @@
 //! Small Win32 helpers.
 
 use windows::core::PCWSTR;
+use windows::Win32::Foundation::HGLOBAL;
+use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MESSAGEBOX_STYLE};
 
 /// UTF-16, NUL-terminated.
@@ -29,4 +32,28 @@ pub fn message_box(text: &str, style: MESSAGEBOX_STYLE) {
     unsafe {
         MessageBoxW(None, PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), style);
     }
+}
+
+/// Text currently on the clipboard, if any. Used by custom-drawn inputs.
+pub unsafe fn clipboard_text() -> Option<String> {
+    const CF_UNICODETEXT: u32 = 13;
+    if OpenClipboard(None).is_err() {
+        return None;
+    }
+    let result = (|| {
+        let handle = GetClipboardData(CF_UNICODETEXT).ok()?;
+        let ptr = GlobalLock(HGLOBAL(handle.0)) as *const u16;
+        if ptr.is_null() {
+            return None;
+        }
+        let mut len = 0usize;
+        while *ptr.add(len) != 0 {
+            len += 1;
+        }
+        let text = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
+        let _ = GlobalUnlock(HGLOBAL(handle.0));
+        Some(text)
+    })();
+    let _ = CloseClipboard();
+    result
 }

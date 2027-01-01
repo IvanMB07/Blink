@@ -6,6 +6,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod credentials;
+#[cfg(windows)]
 mod ico;
 #[cfg(windows)]
 mod icon;
