@@ -109,6 +109,7 @@ a section of the panel:
 | FR-021 | Postpone a task to tomorrow in one action. | F5 |
 | FR-022 | Upcoming view grouped by day. | F5 |
 | FR-023 | Open a task in Todoist from the panel. | F5 |
+| FR-024 | Mini monthly calendar in the panel: dot on days with tasks; clicking a day shows that day's tasks below the calendar. | F5 |
 | FR-030 | Correct panel placement for taskbar position, DPI scaling and multiple monitors. | F6 |
 | FR-031 | Keyboard navigation for the common actions, with visible focus. | F6 |
 
@@ -183,7 +184,7 @@ quick actions, Windows polish, and real-world use plus release.
 Unless daily use later justifies it, the product will not implement:
 
 - A full application window or a replacement for Todoist.
-- Calendar or agenda views, project/section/label navigation or filtering.
+- Full calendar or agenda views (the mini monthly calendar of FR-024 is in scope), project/section/label navigation or filtering.
 - Task detail editing beyond quick add and postpone.
 - Task deletion, multi-select, drag-and-drop, configurable sorting/grouping.
 - Comments, attachments, activity feeds, karma or analytics.

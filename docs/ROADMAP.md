@@ -18,12 +18,15 @@ Working rules, as in Luma:
 Close the product definition before any code.
 
 - [x] Choose the final name: **Blink** (2027-01-01). Rename the repo to match.
-- [ ] Freeze the scope: Today, Upcoming, complete, quick add, postpone,
-      open in Todoist. Nothing else in v1.
+- [x] Freeze the scope: Today, Upcoming, mini monthly calendar, complete,
+      quick add, postpone, open in Todoist. Nothing else in v1.
+      (Approved by Ivan, 2027-01-01.)
 - [ ] Mock-up of the popover panel (Today and Upcoming, light and dark),
-      following the JustNotes design language.
-- [ ] Decide the default global hotkey.
-- [ ] Confirm the specification draft 0.2 as the working baseline.
+      following the JustNotes design language. First mock-up reviewed and
+      not approved (2027-01-01); visual direction deferred until Ivan
+      brings a sketch. Does not block F1.
+- [x] Decide the default global hotkey: **Ctrl+Alt+B** (2027-01-01).
+- [x] Confirm the specification draft 0.2 as the working baseline.
 
 ## F1 — Technical spike
 
@@ -82,6 +85,7 @@ First version worth using every day.
 - [ ] Postpone a task to tomorrow in one action.
 - [ ] Upcoming view grouped by day.
 - [ ] Open a task in Todoist from the panel.
+- [ ] Mini monthly calendar with task dots; click a day to see its tasks.
 
 ## F6 — Windows polish
 

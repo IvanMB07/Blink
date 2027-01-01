@@ -1,7 +1,7 @@
-# Scope Freeze Proposal — Blink v1
+# Scope Freeze — Blink v1
 
 **Date:** 2027-01-01
-**Status:** Proposal awaiting Ivan's approval
+**Status:** Approved by Ivan (2027-01-01), with one addition: mini monthly calendar (see §2)
 **Basis:** docs/PROJECT-SPECIFICATION.md (Draft 0.2), docs/ROADMAP.md, docs/DECISIONS.md, docs/OPENBOARD.md
 
 ## 1. Inconsistencies and scope creep identified
@@ -31,21 +31,20 @@
 - **Result:** No scope creep; mock-up is consistent with commitments.
 
 ### 1.5 Hotkey decision (D6)
-- Evaluated four options; **Ctrl+Alt+B** recommended.
+- Evaluated four options; **Ctrl+Alt+B confirmed by Ivan (2027-01-01)**.
 - No scope impact, but hotkey must be user-configurable (F2 feature).
 
-## 2. Proposed final v1 scope wording
+## 2. Approved v1 scope wording
 
-> "Blink v1 is a resident Windows tray widget that opens a small popover panel with Today and Upcoming views, quick add, and three task actions: complete, postpone to tomorrow, and open in Todoist. It does not include a full window, a calendar, project navigation, task deletion, label filters, multiple accounts, OAuth, or a local database competing with Todoist as the source of truth. The panel follows the JustNotes visual language in dark and light themes, with a single orange accent used sparingly; task priority is visible without relying on colour alone."
+> "Blink v1 is a resident Windows tray widget that opens a small popover panel with Today and Upcoming views, a mini monthly calendar with a dot on days that have tasks (clicking a day shows that day's tasks below the calendar), quick add, and three task actions: complete, postpone to tomorrow, and open in Todoist. It does not include a full window, a full calendar view, project navigation, task deletion, label filters, multiple accounts, OAuth, or a local database competing with Todoist as the source of truth. The panel follows the JustNotes visual language in dark and light themes, with a single orange accent used sparingly; task priority is visible without relying on colour alone."
 
 ## 3. Items that remain open decisions (pending Ivan)
-- D6: Confirmation of default hotkey
 - D3: UI framework choice (Slint vs. native Windows) in Phase F1
 - D7: Packaging format and license in Phase F7
 - D4: Authentication validation in Phase F1
 
 ## 4. Recommendation
-The scope freeze wording above should be approved. It formalizes what is already implicitly agreed upon in the specification and roadmap, without introducing new restrictions. No features need to be removed — only confirmed as out of scope.
+Approved by Ivan on 2027-01-01 with the mini monthly calendar as the only addition. Everything else stays out of scope until daily use justifies it.
 
 ---
-*Proposal presented in F0 phase. Approve to proceed to F1 (Technical spike).*
+*Approved in F0 (2027-01-01). Visual direction (mock-up) is deferred and does not block F1.*

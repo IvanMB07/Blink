@@ -19,7 +19,7 @@ closed here when it has been validated, not merely preferred.
 - **Status:** Decided, 2027-01-01.
 - Resident tray widget with a popover panel, opened from the tray icon or a
   global hotkey, in the spirit of the iPhone Todoist widget.
-- No full window, calendar, project navigation or detail panel. Features are
+- No full window, full calendar view, project navigation or detail panel. (Mini monthly calendar added to v1 scope by Ivan, 2027-01-01.) Features are
   added only when daily use proves they are missed.
 
 ## D3 — UI framework
@@ -54,14 +54,14 @@ closed here when it has been validated, not merely preferred.
 
 ## D6 — Default global hotkey
 
-- **Status:** Open (Phase F0).
+- **Status:** Decided (2027-01-01).
 - Evaluated options:
   - **Ctrl+Alt+B**: Low conflict, mnemonic (B = Blink), does not conflict with Ivan's Alt+Space app launcher.
   - **Ctrl+Shift+B**: Medium conflict with VS Code (sidebar shortcut).
   - **Ctrl+Alt+Space**: High conflict — Ivan uses Alt+Space as app launcher.
   - **Win+Shift+B**: Native Windows display troubleshooting command, shows brief notification.
 - **Recommendation:** **Ctrl+Alt+B** — mnemonic, does not conflict with system shortcuts or Ivan's launcher, and the B key naturally associates with the product name.
-- **Decision:** Pending Ivan's confirmation. Do not mark as decided.
+- **Decision:** **Ctrl+Alt+B**, confirmed by Ivan on 2027-01-01. Configurable in settings (F2).
 
 ## D7 — Packaging and licence
 
