@@ -1,0 +1,710 @@
+//! Panel face (F2 session 2): GDI drawing of the approved sketch
+//! (docs/mockups/popover.html) over fake data grouped by blink-core.
+//! In F3 only the data source changes. Actions are drawn, not wired.
+
+use std::cell::RefCell;
+
+use blink_core::{calendar_dots, tasks_on, today_view, upcoming_view, Date, Priority, Task};
+use windows::Win32::Foundation::{COLORREF, HWND, RECT};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
+    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect,
+    GetStockObject, InvalidateRect, LineTo, MoveToEx, RoundRect, SelectObject, SetBkMode,
+    SetTextColor, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
+    DT_VCENTER, HDC, HFONT, NULL_BRUSH, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+};
+use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+
+const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
+    COLORREF((r as u32) | ((g as u32) << 8) | ((b as u32) << 16))
+}
+const BG: COLORREF = rgb(0x19, 0x1B, 0x20);
+const SURFACE: COLORREF = rgb(0x22, 0x25, 0x2B);
+const SURFACE2: COLORREF = rgb(0x25, 0x28, 0x30);
+const BORDER: COLORREF = rgb(0x30, 0x34, 0x3C);
+const TEXT: COLORREF = rgb(0xEC, 0xEE, 0xF2);
+const MUTED: COLORREF = rgb(0x92, 0x98, 0xA3);
+const ACCENT: COLORREF = rgb(0xFF, 0x7B, 0x1D);
+
+const DAYS: [&str; 7] = [
+    "lunes",
+    "martes",
+    "miércoles",
+    "jueves",
+    "viernes",
+    "sábado",
+    "domingo",
+];
+const MONTHS: [&str; 12] = [
+    "enero",
+    "febrero",
+    "marzo",
+    "abril",
+    "mayo",
+    "junio",
+    "julio",
+    "agosto",
+    "septiembre",
+    "octubre",
+    "noviembre",
+    "diciembre",
+];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Today,
+    Upcoming,
+    Calendar,
+}
+
+struct State {
+    tab: Tab,
+    hover_row: Option<usize>,
+    scroll: i32,
+    selected_day: Option<Date>,
+    tasks: Vec<Task>,
+    today: Date,
+}
+
+thread_local! {
+    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+}
+
+fn today() -> Date {
+    let st = unsafe { GetLocalTime() };
+    Date::new(st.wYear as i32, st.wMonth as u32, st.wDay as u32)
+}
+
+fn fake_tasks(today: Date) -> Vec<Task> {
+    let t = |id: &str, title: &str, offset: i64, mins: Option<u16>, p: Priority| Task {
+        id: id.into(),
+        title: title.into(),
+        due: Some(today.add_days(offset)),
+        due_minutes: mins,
+        priority: p,
+        completed: false,
+    };
+    vec![
+        t(
+            "1",
+            "Entregar práctica de Riesgos",
+            -2,
+            None,
+            Priority::High,
+        ),
+        t("2", "Revisar correo de Marian", -1, None, Priority::Normal),
+        t(
+            "3",
+            "Actualizar CV para NTT DATA",
+            -1,
+            Some(17 * 60),
+            Priority::Normal,
+        ),
+        t(
+            "4",
+            "Estudiar tema 4 de Seguridad",
+            0,
+            Some(10 * 60),
+            Priority::High,
+        ),
+        t(
+            "5",
+            "Hacer tests del simulador",
+            0,
+            Some(12 * 60 + 30),
+            Priority::Normal,
+        ),
+        t(
+            "6",
+            "Preparar presentación MARISMA",
+            0,
+            Some(18 * 60),
+            Priority::Normal,
+        ),
+        t(
+            "7",
+            "Comprar microSD para la cámara",
+            0,
+            None,
+            Priority::Normal,
+        ),
+        t("8", "Llamar a casa", 0, Some(21 * 60), Priority::Normal),
+        t(
+            "9",
+            "Revisión nocturna en Luma",
+            0,
+            Some(23 * 60 + 30),
+            Priority::Normal,
+        ),
+        t(
+            "10",
+            "Sesión 3 de Blink: ajustes",
+            1,
+            Some(11 * 60),
+            Priority::Normal,
+        ),
+        t("11", "Gimnasio", 1, Some(19 * 60), Priority::Normal),
+        t(
+            "12",
+            "Defensa ESIBuy y MARISMA",
+            3,
+            Some(9 * 60),
+            Priority::High,
+        ),
+        t(
+            "13",
+            "Examen de Seguridad",
+            3,
+            Some(16 * 60),
+            Priority::High,
+        ),
+        t(
+            "14",
+            "Reunión NTT DATA",
+            7,
+            Some(13 * 60 + 30),
+            Priority::Normal,
+        ),
+        t(
+            "15",
+            "Examen Sistemas Inteligentes",
+            14,
+            None,
+            Priority::High,
+        ),
+    ]
+}
+
+fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let st = s.get_or_insert_with(|| {
+            let today = today();
+            State {
+                tab: Tab::Today,
+                hover_row: None,
+                scroll: 0,
+                selected_day: Some(today),
+                tasks: fake_tasks(today),
+                today,
+            }
+        });
+        f(st)
+    })
+}
+
+pub fn reset_on_show() {
+    with_state(|st| {
+        st.today = today();
+        st.scroll = 0;
+        st.hover_row = None;
+    });
+}
+
+struct Painter {
+    dc: HDC,
+    scale: f32,
+}
+impl Painter {
+    fn s(&self, v: i32) -> i32 {
+        (v as f32 * self.scale).round() as i32
+    }
+    unsafe fn fill(&self, r: RECT, color: COLORREF) {
+        let brush = CreateSolidBrush(color);
+        FillRect(self.dc, &r, brush);
+        let _ = DeleteObject(brush.into());
+    }
+    unsafe fn round(&self, r: RECT, radius: i32, fill: COLORREF, border: COLORREF) {
+        let brush = CreateSolidBrush(fill);
+        let pen = CreatePen(PS_SOLID, 1, border);
+        let old_b = SelectObject(self.dc, brush.into());
+        let old_p = SelectObject(self.dc, pen.into());
+        let _ = RoundRect(self.dc, r.left, r.top, r.right, r.bottom, radius, radius);
+        SelectObject(self.dc, old_b);
+        SelectObject(self.dc, old_p);
+        let _ = DeleteObject(brush.into());
+        let _ = DeleteObject(pen.into());
+    }
+    unsafe fn circle(&self, cx: i32, cy: i32, rad: i32, fill: Option<COLORREF>, border: COLORREF) {
+        let pen = CreatePen(PS_SOLID, self.s(1).max(1), border);
+        let old_p = SelectObject(self.dc, pen.into());
+        let (brush, old_b) = match fill {
+            Some(c) => {
+                let b = CreateSolidBrush(c);
+                (Some(b), SelectObject(self.dc, b.into()))
+            }
+            None => (None, SelectObject(self.dc, GetStockObject(NULL_BRUSH))),
+        };
+        let _ = Ellipse(self.dc, cx - rad, cy - rad, cx + rad, cy + rad);
+        SelectObject(self.dc, old_p);
+        SelectObject(self.dc, old_b);
+        let _ = DeleteObject(pen.into());
+        if let Some(b) = brush {
+            let _ = DeleteObject(b.into());
+        }
+    }
+    unsafe fn line(&self, x1: i32, y1: i32, x2: i32, y2: i32, color: COLORREF, width: i32) {
+        let pen = CreatePen(PS_SOLID, width, color);
+        let old = SelectObject(self.dc, pen.into());
+        let _ = MoveToEx(self.dc, x1, y1, None);
+        let _ = LineTo(self.dc, x2, y2);
+        SelectObject(self.dc, old);
+        let _ = DeleteObject(pen.into());
+    }
+    unsafe fn text(
+        &self,
+        text: &str,
+        mut r: RECT,
+        color: COLORREF,
+        size: i32,
+        bold: bool,
+        flags: windows::Win32::Graphics::Gdi::DRAW_TEXT_FORMAT,
+    ) {
+        let font: HFONT = CreateFontW(
+            -self.s(size),
+            0,
+            0,
+            0,
+            if bold { 600 } else { 400 },
+            0,
+            0,
+            0,
+            windows::Win32::Graphics::Gdi::FONT_CHARSET(0),
+            windows::Win32::Graphics::Gdi::FONT_OUTPUT_PRECISION(0),
+            windows::Win32::Graphics::Gdi::FONT_CLIP_PRECISION(0),
+            windows::Win32::Graphics::Gdi::FONT_QUALITY(0),
+            0,
+            windows::core::w!("Segoe UI"),
+        );
+        let old = SelectObject(self.dc, font.into());
+        SetTextColor(self.dc, color);
+        SetBkMode(self.dc, TRANSPARENT);
+        let mut wide: Vec<u16> = text.encode_utf16().collect();
+        DrawTextW(
+            self.dc,
+            &mut wide,
+            &mut r,
+            flags | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        SelectObject(self.dc, old);
+        let _ = DeleteObject(font.into());
+    }
+}
+
+fn rect(l: i32, t: i32, r: i32, b: i32) -> RECT {
+    RECT {
+        left: l,
+        top: t,
+        right: r,
+        bottom: b,
+    }
+}
+
+/// One drawable row: group header or task. Returns total content height.
+enum Row<'a> {
+    Header(String, bool), // text, overdue
+    Task(&'a Task),
+}
+
+fn rows_for(st: &State) -> Vec<Row<'_>> {
+    let mut rows = Vec::new();
+    match st.tab {
+        Tab::Today => {
+            let v = today_view(&st.tasks, st.today);
+            if !v.overdue.is_empty() {
+                rows.push(Row::Header(
+                    format!("ATRASADAS · {}", v.overdue.len()),
+                    true,
+                ));
+                rows.extend(v.overdue.into_iter().map(Row::Task));
+            }
+            rows.push(Row::Header("HOY".into(), false));
+            if v.today.is_empty() {
+                rows.push(Row::Header("Nada para hoy. Día despejado.".into(), false));
+            }
+            rows.extend(v.today.into_iter().map(Row::Task));
+        }
+        Tab::Upcoming => {
+            for (day, tasks) in upcoming_view(&st.tasks, st.today) {
+                if day <= st.today {
+                    continue;
+                }
+                let label = if day == st.today.add_days(1) {
+                    format!("MAÑANA · {} {}", day.day, MONTHS[(day.month - 1) as usize])
+                } else {
+                    format!(
+                        "{} {} {}",
+                        DAYS[day.weekday_mon0() as usize].to_uppercase(),
+                        day.day,
+                        MONTHS[(day.month - 1) as usize].to_uppercase()
+                    )
+                };
+                rows.push(Row::Header(label, false));
+                rows.extend(tasks.into_iter().map(Row::Task));
+            }
+        }
+        Tab::Calendar => {
+            if let Some(day) = st.selected_day {
+                rows.push(Row::Header(
+                    format!(
+                        "{} {} {}",
+                        DAYS[day.weekday_mon0() as usize].to_uppercase(),
+                        day.day,
+                        MONTHS[(day.month - 1) as usize].to_uppercase()
+                    ),
+                    false,
+                ));
+                let tasks = tasks_on(&st.tasks, day);
+                if tasks.is_empty() {
+                    rows.push(Row::Header("Sin tareas este día.".into(), false));
+                }
+                rows.extend(tasks.into_iter().map(Row::Task));
+            }
+        }
+    }
+    rows
+}
+
+const HEADER_H: i32 = 96;
+const ROW_H: i32 = 40;
+const GROUP_H: i32 = 30;
+const QUICK_H: i32 = 52;
+
+unsafe fn draw(p: &Painter, st: &State, w: i32, h: i32) {
+    p.fill(rect(0, 0, w, h), BG);
+    let pad = p.s(18);
+    // Header: title, date, tabs.
+    p.text(
+        "Blink",
+        rect(pad, p.s(14), w - pad, p.s(40)),
+        TEXT,
+        19,
+        true,
+        DT_LEFT,
+    );
+    let date = format!(
+        "{} {} de {}",
+        DAYS[st.today.weekday_mon0() as usize],
+        st.today.day,
+        MONTHS[(st.today.month - 1) as usize]
+    );
+    p.text(
+        &date,
+        rect(pad, p.s(16), w - pad, p.s(40)),
+        MUTED,
+        12,
+        false,
+        DT_RIGHT,
+    );
+    let tabs = [
+        (Tab::Today, "Hoy"),
+        (Tab::Upcoming, "Próximo"),
+        (Tab::Calendar, "Calendario"),
+    ];
+    let tab_w = (w - pad * 2) / 3;
+    for (i, (tab, label)) in tabs.iter().enumerate() {
+        let x = pad + tab_w * i as i32;
+        let active = st.tab == *tab;
+        p.text(
+            label,
+            rect(x, p.s(52), x + tab_w, p.s(78)),
+            if active { ACCENT } else { MUTED },
+            13,
+            active,
+            DT_CENTER,
+        );
+        if active {
+            p.fill(
+                rect(x + tab_w / 4, p.s(80), x + tab_w * 3 / 4, p.s(82)),
+                ACCENT,
+            );
+        }
+    }
+    p.line(pad, p.s(88), w - pad, p.s(88), BORDER, 1);
+
+    let mut y = p.s(HEADER_H) - st.scroll;
+    if st.tab == Tab::Calendar {
+        y = draw_calendar(p, st, w, y);
+    }
+    let rows = rows_for(st);
+    let mut task_index = 0usize;
+    for row in &rows {
+        match row {
+            Row::Header(label, overdue) => {
+                if *overdue {
+                    p.fill(rect(pad, y + p.s(8), pad + p.s(3), y + p.s(22)), ACCENT);
+                    p.text(
+                        label,
+                        rect(pad + p.s(10), y, w - pad, y + p.s(GROUP_H)),
+                        ACCENT,
+                        11,
+                        true,
+                        DT_LEFT | DT_VCENTER,
+                    );
+                } else {
+                    p.text(
+                        label,
+                        rect(pad, y, w - pad, y + p.s(GROUP_H)),
+                        MUTED,
+                        11,
+                        true,
+                        DT_LEFT | DT_VCENTER,
+                    );
+                }
+                y += p.s(GROUP_H);
+            }
+            Row::Task(task) => {
+                let top = y;
+                let bottom = y + p.s(ROW_H);
+                if st.hover_row == Some(task_index) {
+                    p.round(
+                        rect(
+                            pad - p.s(6),
+                            top + p.s(2),
+                            w - pad + p.s(6),
+                            bottom - p.s(2),
+                        ),
+                        p.s(8),
+                        SURFACE,
+                        SURFACE,
+                    );
+                }
+                let cy = (top + bottom) / 2;
+                p.circle(pad + p.s(9), cy, p.s(8), None, MUTED);
+                if task.priority.shows_dot() {
+                    p.circle(w - pad - p.s(6), cy, p.s(3), Some(ACCENT), ACCENT);
+                }
+                let mut right = w - pad - p.s(16);
+                if let Some(mins) = task.due_minutes {
+                    let time = format!("{:02}:{:02}", mins / 60, mins % 60);
+                    p.text(
+                        &time,
+                        rect(right - p.s(44), top, right, bottom),
+                        MUTED,
+                        12,
+                        false,
+                        DT_RIGHT | DT_VCENTER,
+                    );
+                    right -= p.s(50);
+                }
+                if st.hover_row == Some(task_index) {
+                    // Postpone (clock) and open-in-Todoist (arrow) glyphs, drawn only.
+                    let cx = right - p.s(14);
+                    p.circle(cx, cy, p.s(7), None, MUTED);
+                    p.line(cx, cy, cx, cy - p.s(4), MUTED, 1);
+                    p.line(cx, cy, cx + p.s(3), cy, MUTED, 1);
+                    let ax = right - p.s(38);
+                    p.line(ax - p.s(4), cy + p.s(4), ax + p.s(4), cy - p.s(4), MUTED, 1);
+                    p.line(ax, cy - p.s(4), ax + p.s(4), cy - p.s(4), MUTED, 1);
+                    p.line(ax + p.s(4), cy - p.s(4), ax + p.s(4), cy, MUTED, 1);
+                    right -= p.s(56);
+                }
+                p.text(
+                    &task.title,
+                    rect(pad + p.s(28), top, right, bottom),
+                    TEXT,
+                    13,
+                    false,
+                    DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+                );
+                y = bottom;
+                task_index += 1;
+            }
+        }
+    }
+    // Quick-add (drawn only in F2).
+    let qy = h - p.s(QUICK_H);
+    p.fill(rect(0, qy, w, h), BG);
+    p.line(pad, qy, w - pad, qy, BORDER, 1);
+    p.round(
+        rect(pad, qy + p.s(10), w - pad, h - p.s(10)),
+        p.s(8),
+        SURFACE2,
+        BORDER,
+    );
+    p.text(
+        "+  Añadir tarea…",
+        rect(pad + p.s(12), qy + p.s(10), w - pad, h - p.s(10)),
+        MUTED,
+        13,
+        false,
+        DT_LEFT | DT_VCENTER,
+    );
+}
+
+unsafe fn draw_calendar(p: &Painter, st: &State, w: i32, mut y: i32) -> i32 {
+    let pad = p.s(18);
+    let (year, month) = (st.today.year, st.today.month);
+    let first = Date::new(year, month, 1);
+    let lead = first.weekday_mon0() as i32;
+    let days_in_month = Date::new(
+        year + (month == 12) as i32,
+        if month == 12 { 1 } else { month + 1 },
+        1,
+    )
+    .add_days(-1)
+    .day as i32;
+    let dots = calendar_dots(&st.tasks, year, month);
+    let cell = (w - pad * 2) / 7;
+    for (i, d) in ["L", "M", "X", "J", "V", "S", "D"].iter().enumerate() {
+        let x = pad + cell * i as i32;
+        p.text(
+            d,
+            rect(x, y, x + cell, y + p.s(22)),
+            MUTED,
+            11,
+            true,
+            DT_CENTER | DT_VCENTER,
+        );
+    }
+    y += p.s(24);
+    for day in 1..=days_in_month {
+        let idx = lead + day - 1;
+        let x = pad + cell * (idx % 7);
+        let cy = y + p.s(20) * (idx / 7) + p.s(10);
+        let cx = x + cell / 2;
+        let date = Date::new(year, month, day as u32);
+        if date == st.today {
+            p.circle(cx, cy, p.s(13), Some(ACCENT), ACCENT);
+            p.text(
+                &day.to_string(),
+                rect(x, cy - p.s(10), x + cell, cy + p.s(10)),
+                rgb(0x19, 0x1B, 0x20),
+                12,
+                true,
+                DT_CENTER | DT_VCENTER,
+            );
+        } else {
+            if st.selected_day == Some(date) {
+                p.circle(cx, cy, p.s(13), None, ACCENT);
+            }
+            p.text(
+                &day.to_string(),
+                rect(x, cy - p.s(10), x + cell, cy + p.s(10)),
+                TEXT,
+                12,
+                false,
+                DT_CENTER | DT_VCENTER,
+            );
+        }
+        if dots.contains(&(day as u32)) && date != st.today {
+            p.circle(cx, cy + p.s(11), p.s(2), Some(ACCENT), ACCENT);
+        }
+    }
+    let weeks = (lead + days_in_month + 6) / 7;
+    y + p.s(20) * weeks + p.s(14)
+}
+
+pub unsafe fn paint(hwnd: HWND) {
+    let mut ps = PAINTSTRUCT::default();
+    let hdc = BeginPaint(hwnd, &mut ps);
+    let mut client = RECT::default();
+    let _ = GetClientRect(hwnd, &mut client);
+    let (w, h) = (client.right, client.bottom);
+    let mem = CreateCompatibleDC(Some(hdc));
+    let bmp = CreateCompatibleBitmap(hdc, w, h);
+    let old = SelectObject(mem, bmp.into());
+    let dpi = GetDpiForWindow(hwnd);
+    let p = Painter {
+        dc: mem,
+        scale: dpi as f32 / 96.0,
+    };
+    with_state(|st| draw(&p, st, w, h));
+    let _ = BitBlt(hdc, 0, 0, w, h, Some(mem), 0, 0, SRCCOPY);
+    SelectObject(mem, old);
+    let _ = DeleteObject(bmp.into());
+    let _ = DeleteDC(mem);
+    let _ = EndPaint(hwnd, &ps);
+}
+
+fn invalidate(hwnd: HWND) {
+    unsafe {
+        let _ = InvalidateRect(Some(hwnd), None, false);
+    }
+}
+
+/// Hit-testing mirrors draw(): returns true if the state changed.
+pub fn on_mouse_move(hwnd: HWND, x: i32, y: i32) {
+    let dpi = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0;
+    let s = |v: i32| (v as f32 * dpi).round() as i32;
+    let changed = with_state(|st| {
+        let mut yy = s(HEADER_H) - st.scroll;
+        if st.tab == Tab::Calendar {
+            yy += s(24 + 20 * 6 + 14);
+        }
+        let mut idx = 0usize;
+        let mut hover = None;
+        for row in rows_for(st) {
+            match row {
+                Row::Header(..) => yy += s(GROUP_H),
+                Row::Task(_) => {
+                    if y >= yy && y < yy + s(ROW_H) {
+                        hover = Some(idx);
+                    }
+                    yy += s(ROW_H);
+                    idx += 1;
+                }
+            }
+        }
+        let _ = x;
+        if st.hover_row != hover {
+            st.hover_row = hover;
+            true
+        } else {
+            false
+        }
+    });
+    if changed {
+        invalidate(hwnd);
+    }
+}
+
+pub fn on_click(hwnd: HWND, x: i32, y: i32) {
+    let dpi = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0;
+    let s = |v: i32| (v as f32 * dpi).round() as i32;
+    let mut client = RECT::default();
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut client);
+    }
+    let w = client.right;
+    with_state(|st| {
+        // Tabs.
+        if y >= s(48) && y <= s(84) {
+            let pad = s(18);
+            let tab_w = (w - pad * 2) / 3;
+            let i = ((x - pad) / tab_w.max(1)).clamp(0, 2);
+            st.tab = [Tab::Today, Tab::Upcoming, Tab::Calendar][i as usize];
+            st.scroll = 0;
+            st.hover_row = None;
+            return;
+        }
+        // Calendar day.
+        if st.tab == Tab::Calendar {
+            let pad = s(18);
+            let cell = (w - pad * 2) / 7;
+            let grid_top = s(HEADER_H) + s(24) - st.scroll;
+            let col = (x - pad) / cell.max(1);
+            let row = (y - grid_top) / s(20).max(1);
+            if (0..7).contains(&col) && row >= 0 {
+                let first = Date::new(st.today.year, st.today.month, 1);
+                let day = row * 7 + col - first.weekday_mon0() as i32 + 1;
+                if (1..=31).contains(&day) {
+                    let date = Date::new(st.today.year, st.today.month, day as u32);
+                    if date.month == st.today.month {
+                        st.selected_day = Some(date);
+                    }
+                }
+            }
+        }
+    });
+    invalidate(hwnd);
+}
+
+pub fn on_wheel(hwnd: HWND, delta: i32) {
+    with_state(|st| {
+        st.scroll = (st.scroll - delta / 2).max(0);
+    });
+    invalidate(hwnd);
+}

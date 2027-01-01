@@ -15,6 +15,8 @@ mod panel;
 mod tray;
 #[cfg(windows)]
 mod util;
+#[cfg(windows)]
+mod view;
 
 #[cfg(windows)]
 fn main() {

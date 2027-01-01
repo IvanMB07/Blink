@@ -103,7 +103,7 @@ pub struct TodayView<'a> {
     pub today: Vec<&'a Task>,
 }
 
-fn by_time_then_title<'a>(tasks: &mut Vec<&'a Task>) {
+fn by_time_then_title(tasks: &mut Vec<&Task>) {
     tasks.sort_by(|a, b| {
         a.due
             .cmp(&b.due)

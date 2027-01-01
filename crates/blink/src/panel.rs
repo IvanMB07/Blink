@@ -23,11 +23,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsWindowVisible, LoadCursorW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
     SetForegroundWindow, SetWindowPos, ShowWindow, HWND_TOPMOST, IDC_ARROW, SC_KEYMENU, SC_MOVE,
     SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_DESTROY,
-    WM_DPICHANGED, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONUP, WM_RBUTTONUP, WM_SYSCOMMAND, WNDCLASSEXW,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SYSCOMMAND, WNDCLASSEXW,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::tray::{self, MenuCmd};
+use crate::view;
 
 /// Logical size in px at 96 DPI (scaled by the primary monitor's DPI).
 const PANEL_W: i32 = 360;
@@ -140,6 +142,7 @@ unsafe fn place_and_show(
 
 unsafe fn show(hwnd: HWND) {
     DEACTIVATED_AT.set(None);
+    view::reset_on_show();
     place_and_show(hwnd, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     activate(hwnd);
 }
@@ -202,6 +205,31 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         tray::WM_TRAY => {
             on_tray(hwnd, lparam);
+            LRESULT(0)
+        }
+        WM_PAINT => {
+            view::paint(hwnd);
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_MOUSEMOVE => {
+            view::on_mouse_move(
+                hwnd,
+                (lparam.0 & 0xFFFF) as i16 as i32,
+                (lparam.0 >> 16) as i16 as i32,
+            );
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            view::on_click(
+                hwnd,
+                (lparam.0 & 0xFFFF) as i16 as i32,
+                (lparam.0 >> 16) as i16 as i32,
+            );
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            view::on_wheel(hwnd, (wparam.0 >> 16) as i16 as i32);
             LRESULT(0)
         }
         WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {
