@@ -15,6 +15,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
 const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
@@ -59,8 +60,16 @@ enum Tab {
     Calendar,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Control {
+    Back,
+    Gear,
+}
+
 struct State {
     tab: Tab,
+    settings_open: bool,
+    hover_control: Option<Control>,
     hover_row: Option<usize>,
     scroll: i32,
     selected_day: Option<Date>,
@@ -184,6 +193,8 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
             let today = today();
             State {
                 tab: Tab::Today,
+                settings_open: false,
+                hover_control: None,
                 hover_row: None,
                 scroll: 0,
                 selected_day: Some(today),
@@ -200,6 +211,18 @@ pub fn reset_on_show() {
         st.today = today();
         st.scroll = 0;
         st.hover_row = None;
+        st.hover_control = None;
+    });
+}
+
+/// Opens the settings view inside the panel, keeping the current tab for
+/// when the user goes back.
+pub fn open_settings() {
+    with_state(|st| {
+        st.settings_open = true;
+        st.scroll = 0;
+        st.hover_row = None;
+        st.hover_control = None;
     });
 }
 
@@ -372,10 +395,60 @@ const ROW_H: i32 = 40;
 const GROUP_H: i32 = 30;
 const QUICK_H: i32 = 52;
 
+unsafe fn section_label(p: &Painter, label: &str, x: i32, w: i32, y: i32) -> i32 {
+    p.text(
+        label,
+        rect(x, y, w, y + p.s(14)),
+        MUTED,
+        11,
+        true,
+        DT_LEFT | DT_VCENTER,
+    );
+    y + p.s(18)
+}
+
+unsafe fn draw_settings(p: &Painter, st: &State, w: i32, h: i32) {
+    p.fill(rect(0, 0, w, h), BG);
+    let pad = p.s(18);
+    let back_hover = st.hover_control == Some(Control::Back);
+    let back_color = if back_hover { TEXT } else { MUTED };
+    let cy = p.s(27);
+    let ax = pad + p.s(6);
+    p.line(ax + p.s(8), cy, ax, cy, back_color, p.s(2).max(1));
+    p.line(ax + p.s(5), cy - p.s(5), ax, cy, back_color, p.s(2).max(1));
+    p.line(ax + p.s(5), cy + p.s(5), ax, cy, back_color, p.s(2).max(1));
+    p.text(
+        "Volver",
+        rect(pad + p.s(18), p.s(14), pad + p.s(66), p.s(40)),
+        back_color,
+        12,
+        false,
+        DT_LEFT | DT_VCENTER,
+    );
+    p.text(
+        "Ajustes",
+        rect(pad + p.s(74), p.s(14), w - pad, p.s(40)),
+        TEXT,
+        19,
+        true,
+        DT_LEFT,
+    );
+    p.line(pad, p.s(50), w - pad, p.s(50), BORDER, 1);
+
+    let mut y = p.s(60);
+    for label in ["CUENTA", "ATAJO", "INICIO"] {
+        y = section_label(p, label, pad, w - pad, y) + p.s(44);
+    }
+}
+
 unsafe fn draw(p: &Painter, st: &State, w: i32, h: i32) {
     p.fill(rect(0, 0, w, h), BG);
     let pad = p.s(18);
-    // Header: title, date, tabs.
+    if st.settings_open {
+        draw_settings(p, st, w, h);
+        return;
+    }
+    // Header: title, date, settings icon, tabs.
     p.text(
         "Blink",
         rect(pad, p.s(14), w - pad, p.s(40)),
@@ -392,12 +465,25 @@ unsafe fn draw(p: &Painter, st: &State, w: i32, h: i32) {
     );
     p.text(
         &date,
-        rect(pad, p.s(16), w - pad, p.s(40)),
+        rect(pad, p.s(16), w - pad - p.s(30), p.s(40)),
         MUTED,
         12,
         false,
         DT_RIGHT,
     );
+    let gear_color = if st.hover_control == Some(Control::Gear) {
+        TEXT
+    } else {
+        MUTED
+    };
+    let gx = w - pad - p.s(10);
+    let gy = p.s(27);
+    for (i, off) in [-5, 0, 5].iter().enumerate() {
+        let line_y = gy + p.s(*off);
+        p.line(gx - p.s(7), line_y, gx + p.s(7), line_y, gear_color, 1);
+        let knob_x = gx + p.s([-2, 3, -1][i]);
+        p.circle(knob_x, line_y, p.s(2), Some(gear_color), gear_color);
+    }
     let tabs = [
         (Tab::Today, "Hoy"),
         (Tab::Upcoming, "Próximo"),
@@ -625,11 +711,55 @@ fn invalidate(hwnd: HWND) {
     }
 }
 
+pub fn on_mouse_leave(hwnd: HWND) {
+    let changed = with_state(|st| {
+        let had = st.hover_row.is_some() || st.hover_control.is_some();
+        st.hover_row = None;
+        st.hover_control = None;
+        had
+    });
+    if changed {
+        invalidate(hwnd);
+    }
+}
+
+unsafe fn track_leave(hwnd: HWND) {
+    let mut tme = TRACKMOUSEEVENT {
+        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    let _ = TrackMouseEvent(&mut tme);
+}
+
 /// Hit-testing mirrors draw(): returns true if the state changed.
 pub fn on_mouse_move(hwnd: HWND, x: i32, y: i32) {
+    unsafe { track_leave(hwnd) };
     let dpi = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0;
     let s = |v: i32| (v as f32 * dpi).round() as i32;
+    let mut client = RECT::default();
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut client);
+    }
+    let w = client.right;
     let changed = with_state(|st| {
+        if st.settings_open {
+            let control = if x >= s(18) && x <= s(86) && y >= s(10) && y <= s(44) {
+                Some(Control::Back)
+            } else {
+                None
+            };
+            let changed = st.hover_control != control;
+            st.hover_control = control;
+            st.hover_row = None;
+            return changed;
+        }
+        let control = if x >= w - s(18) - s(26) && x <= w - s(18) && y >= s(10) && y <= s(44) {
+            Some(Control::Gear)
+        } else {
+            None
+        };
         let mut yy = s(HEADER_H) - st.scroll;
         if st.tab == Tab::Calendar {
             yy += s(24 + 20 * 6 + 14);
@@ -648,13 +778,10 @@ pub fn on_mouse_move(hwnd: HWND, x: i32, y: i32) {
                 }
             }
         }
-        let _ = x;
-        if st.hover_row != hover {
-            st.hover_row = hover;
-            true
-        } else {
-            false
-        }
+        let changed = st.hover_row != hover || st.hover_control != control;
+        st.hover_row = hover;
+        st.hover_control = control;
+        changed
     });
     if changed {
         invalidate(hwnd);
@@ -670,6 +797,20 @@ pub fn on_click(hwnd: HWND, x: i32, y: i32) {
     }
     let w = client.right;
     with_state(|st| {
+        if st.settings_open {
+            if x >= s(18) && x <= s(86) && y >= s(10) && y <= s(44) {
+                st.settings_open = false;
+                st.hover_control = None;
+            }
+            return;
+        }
+        if x >= w - s(18) - s(26) && x <= w - s(18) && y >= s(10) && y <= s(44) {
+            st.settings_open = true;
+            st.scroll = 0;
+            st.hover_row = None;
+            st.hover_control = None;
+            return;
+        }
         // Tabs.
         if y >= s(48) && y <= s(84) {
             let pad = s(18);

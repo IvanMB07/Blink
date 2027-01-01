@@ -14,6 +14,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_ESCAPE,
@@ -187,7 +188,10 @@ unsafe fn on_tray(hwnd: HWND, lparam: LPARAM) {
         }
         WM_RBUTTONUP => match tray::show_menu(hwnd) {
             Some(MenuCmd::Open) => show(hwnd),
-            Some(MenuCmd::Settings) => {} // placeholder until F2 session 3
+            Some(MenuCmd::Settings) => {
+                show(hwnd);
+                view::open_settings();
+            }
             Some(MenuCmd::Quit) => {
                 let _ = DestroyWindow(hwnd);
             }
@@ -218,6 +222,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 (lparam.0 & 0xFFFF) as i16 as i32,
                 (lparam.0 >> 16) as i16 as i32,
             );
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            view::on_mouse_leave(hwnd);
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
