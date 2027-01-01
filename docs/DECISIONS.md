@@ -24,19 +24,29 @@ closed here when it has been validated, not merely preferred.
 
 ## D3 — UI framework
 
-- **Status:** Open (Phase F1 spike).
-- Candidates: **Slint** (declarative, Fluent styling, tray support, stable
-  1.x API; licence is GPLv3 / royalty-free / paid, not MIT/Apache) vs
-  **native Windows UI** via the `windows` crate (lightest and most native,
-  in line with JustNotes, but more manual work for panel layout).
-- egui is not a candidate: its look is not native and tray/multi-window
+- **Status:** Decided, 2027-01-01: **native Windows UI (Win32) via the
+  `windows` crate**, as in JustNotes. Decided by study, not by building two
+  throwaway prototypes: Ivan judged that a waste of time for a decision the
+  evidence already settles.
+- Idle RAM decides: a resident tray widget lives all day in the tray.
+  Win32 residents in the author's own family (Stemal, JustNotes) sit around
+  13 MB; a Slint desktop app with a graphics renderer sits in the tens of
+  MB (Slint's own comparison example reports 73 MiB on macOS).
+- Licence: Slint is GPLv3 or royalty-free with mandatory attribution on
+  desktop. Not a blocker, but Win32 carries no such obligation.
+- The panel is fully custom-drawn either way (approved sketch, dark theme,
+  hover actions), so Slint's declarative advantage is small here, and tray,
+  global hotkey and popover behaviour (Esc, outside click, no Alt+Tab)
+  would be Win32 code regardless.
+- The author already has the Win32 patterns from JustNotes and Stemal.
+- egui was never a candidate: its look is not native and tray/multi-window
   behaviour would need extra work.
-- Decision criteria, measured on the author's machine: idle RAM, panel-open
-  latency, binary size, effort to match the F0 mock-up, licence fit.
+- Idle RAM and panel-open latency are still measured on the real app in
+  F2/F6 against the targets in the specification.
 
 ## D4 — Authentication
 
-- **Status:** Open (validate in Phase F1).
+- **Status:** Decided, 2027-01-01: personal token for v1.
 - v1 for the author's own use: personal API token stored in Windows secure
   credential storage.
 - Before any distribution to other users: OAuth 2.0 with the minimum scopes,
@@ -66,6 +76,17 @@ closed here when it has been validated, not merely preferred.
 ## D7 — Packaging and licence
 
 - **Status:** Open (Phase F7).
-- Installer vs portable executable; licence choice interacts with D3
-  (Slint's licence terms) and with the author's other projects
-  (Stemal is GPL-3.0).
+- Installer vs portable executable; licence choice sits with the author's
+  other projects (Stemal is GPL-3.0).
+
+## D8 — Gitflow, CI/CD and TDD
+
+- **Status:** Decided, 2027-01-01.
+- Simple gitflow: `main` stable, `develop` integration, `feature/*` per
+  phase, `hotfix/*` only when needed. F0 merges to `main`; `develop` is
+  created from `main`.
+- CI/CD modelled on JustNotes (`ci.yml` + `release.yml`): tests and clippy
+  on push/PR, release build on tag. Everything runs in the repo.
+- TDD as in the author's other projects: tests first for logic (sync,
+  Today/Upcoming grouping, calendar); the UI is verified visually against
+  the approved mock-up.

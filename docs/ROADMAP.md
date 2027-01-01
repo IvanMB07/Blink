@@ -29,25 +29,34 @@ Close the product definition before any code.
 - [x] Decide the default global hotkey: **Ctrl+Alt+B** (2027-01-01).
 - [x] Confirm the specification draft 0.2 as the working baseline.
 
-## F1 — Technical spike
+## F1 — Decisions and API verification
 
-Validate the risky parts with throwaway prototypes and measurements.
+Short phase. No throwaway prototypes: Ivan judged building two spikes a
+waste of time for decisions the evidence already settles (2027-01-01).
+Repository foundations (gitflow, CI/CD, TDD) start F2 instead of padding
+this phase.
 
-- [ ] Prototype tray icon + popover panel + global hotkey in Slint.
-- [ ] Prototype the same in native Windows UI (Win32 via `windows` crate).
-- [ ] Measure idle RAM, panel-open latency and binary size for both;
-      choose the UI framework from the data.
+- [x] Decide the UI framework by study: native Win32 via the `windows`
+      crate, as in JustNotes (DECISIONS.md D3, 2027-01-01).
+- [x] Decide authentication for v1: personal token in Windows secure
+      credential storage; OAuth only before any public distribution
+      (DECISIONS.md D4, 2027-01-01).
 - [ ] Verify Todoist API v1 against a test account: incremental sync with
       `sync_token`, completing recurring tasks, floating dates vs datetimes,
       time zones, priority mapping, quick-add parsing, rate limits.
-- [ ] Decide authentication for v1 (personal token) and what OAuth would
-      require before any public distribution.
-- [ ] Record the outcomes in DECISIONS.md.
+      Record findings in `docs/api-verification.md`.
 
 ## F2 — Resident core
 
-The application shell, without task data yet.
+Repository foundations first, then the application shell, without task
+data yet.
 
+- [ ] Gitflow: merge F0 to `main`, create `develop`, work in `feature/*`
+      branches, `hotfix/*` only when needed (DECISIONS.md D8).
+- [ ] CI/CD modelled on JustNotes: tests and clippy on push/PR, release
+      build on tag, all in the repo.
+- [ ] TDD conventions in place: tests first for logic, UI verified
+      visually against the approved mock-up.
 - [ ] Tray icon with context menu (open, refresh, settings, quit).
 - [ ] Popover panel: show/hide from tray and hotkey, `Esc` and outside
       click to hide, no taskbar or Alt+Tab presence.
