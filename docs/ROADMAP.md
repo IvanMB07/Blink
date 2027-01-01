@@ -51,20 +51,20 @@ this phase.
 Repository foundations first, then the application shell, without task
 data yet.
 
-- [ ] Gitflow: merge F0 to `main`, create `develop`, work in `feature/*`
+- [x] Gitflow: merge F0 to `main`, create `develop`, work in `feature/*`
       branches, `hotfix/*` only when needed (DECISIONS.md D8).
-- [ ] CI/CD modelled on JustNotes: tests and clippy on push/PR, release
+- [x] CI/CD modelled on JustNotes: tests and clippy on push/PR, release
       build on tag, all in the repo.
-- [ ] TDD conventions in place: tests first for logic, UI verified
+- [x] TDD conventions in place: tests first for logic, UI verified
       visually against the approved mock-up.
-- [ ] Tray icon with context menu (open, refresh, settings, quit).
-- [ ] Popover panel: opens centred on screen, not movable by default;
+- [x] Tray icon with context menu (open, refresh, settings, quit).
+- [x] Popover panel: opens centred on screen, not movable by default;
       show/hide from tray and hotkey, `Esc` and outside click to hide,
       no taskbar or Alt+Tab presence. DPI-aware from the start.
-- [ ] Configurable global hotkey with conflict handling.
-- [ ] Optional launch at Windows startup.
-- [ ] Credential storage in Windows secure storage; connect-account flow.
-- [ ] Minimal settings surface (account, hotkey, startup).
+- [x] Configurable global hotkey with conflict handling.
+- [x] Optional launch at Windows startup.
+- [x] Credential storage in Windows secure storage; connect-account flow.
+- [x] Minimal settings surface (account, hotkey, startup).
 
 ## F3 — Synchronization
 
