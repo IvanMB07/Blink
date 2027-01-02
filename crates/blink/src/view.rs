@@ -2,7 +2,7 @@
 //! DPI-scaled) over real Todoist data cached locally. One window, one state
 //! machine; network work is dispatched to `sync` background threads.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -37,8 +37,8 @@ use windows::Win32::System::Com::CoCreateInstance;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL,
-    VK_ESCAPE, VK_MENU, VK_RETURN, VK_SHIFT, VK_V,
+    GetAsyncKeyState, GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK,
+    VK_CONTROL, VK_ESCAPE, VK_MENU, VK_RETURN, VK_SHIFT, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, KillTimer, SetTimer};
 use windows_numerics::Vector2;
@@ -225,6 +225,7 @@ struct State {
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     static RENDERER: RefCell<Renderer> = const { RefCell::new(Renderer::new()) };
+    static CTRL_BACKSPACE_CONSUMED: Cell<bool> = const { Cell::new(false) };
 }
 
 struct Renderer {
@@ -1587,7 +1588,7 @@ unsafe fn draw(p: &Painter, st: &State, lw: i32, lh: i32) {
     // App icon: loaded from embedded ICO (assets/icon/blink.ico), 28px logical.
     let icon_size = 28;
     let icon_x = PAD;
-    let icon_y = 8;
+    let icon_y = 14;
     // Try to draw the loaded app icon bitmap
     let app_icon = RENDERER.with(|r| r.borrow().app_icon.clone());
     if let Some(icon) = app_icon {
@@ -1643,7 +1644,7 @@ unsafe fn draw(p: &Painter, st: &State, lw: i32, lh: i32) {
     let refresh_x = lw - PAD - 24; // 24px wide, aligned to 18px margin
     p.text(
         "⟳",
-        rect(refresh_x, 8, refresh_x + 24, 36),
+        rect(refresh_x, 7, refresh_x + 24, 35),
         refresh_color,
         17,
         false,
@@ -2714,6 +2715,24 @@ pub fn on_keydown(hwnd: HWND, vk: u16) -> bool {
         }
     }
     let ctrl = key_down(VK_CONTROL.0);
+    if ctrl && vk == VK_BACK.0 {
+        let handled = with_state(|st| {
+            if st.settings_open && st.settings.token_focus {
+                delete_word_backward(&mut st.settings.token_input);
+                true
+            } else if !st.settings_open && st.quick_focus && st.connected {
+                delete_word_backward(&mut st.quick_input);
+                true
+            } else {
+                false
+            }
+        });
+        if handled {
+            CTRL_BACKSPACE_CONSUMED.with(|c| c.set(true));
+            invalidate(hwnd);
+            return true;
+        }
+    }
     if !ctrl || vk != VK_V.0 {
         return false;
     }
@@ -2747,13 +2766,17 @@ pub fn on_keydown(hwnd: HWND, vk: u16) -> bool {
 
 /// Character input for the custom-drawn token field and quick-add input.
 pub fn on_char(hwnd: HWND, ch: u32) {
+    let consumed_ctrl_backspace = CTRL_BACKSPACE_CONSUMED.with(|c| c.replace(false));
+    if consumed_ctrl_backspace && matches!(ch, 8 | 127) {
+        return;
+    }
     let ctrl = key_down(VK_CONTROL.0);
     let changed = with_state(|st| {
         if st.settings_open {
             if !st.settings.token_focus {
                 return false;
             }
-            if ch == 8 {
+            if matches!(ch, 8 | 127) {
                 return if ctrl {
                     delete_word_backward(&mut st.settings.token_input)
                 } else {
@@ -2772,7 +2795,7 @@ pub fn on_char(hwnd: HWND, ch: u32) {
         if !st.quick_focus || !st.connected {
             return false;
         }
-        if ch == 8 {
+        if matches!(ch, 8 | 127) {
             return if ctrl {
                 delete_word_backward(&mut st.quick_input)
             } else {
