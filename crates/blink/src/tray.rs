@@ -26,10 +26,12 @@ const TRAY_UID: u32 = 1;
 const ID_OPEN: usize = 1001;
 const ID_SETTINGS: usize = 1002;
 const ID_QUIT: usize = 1003;
+const ID_REFRESH: usize = 1004;
 
 pub enum MenuCmd {
     Open,
     Settings,
+    Refresh,
     Quit,
 }
 
@@ -71,6 +73,7 @@ pub unsafe fn show_menu(hwnd: HWND) -> Option<MenuCmd> {
     let menu = CreatePopupMenu().ok()?;
     let _ = AppendMenuW(menu, MF_STRING, ID_OPEN, w!("Abrir"));
     let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, w!("Ajustes"));
+    let _ = AppendMenuW(menu, MF_STRING, ID_REFRESH, w!("Actualizar"));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
     let _ = AppendMenuW(menu, MF_STRING, ID_QUIT, w!("Salir"));
 
@@ -94,6 +97,7 @@ pub unsafe fn show_menu(hwnd: HWND) -> Option<MenuCmd> {
     match cmd.0 as usize {
         ID_OPEN => Some(MenuCmd::Open),
         ID_SETTINGS => Some(MenuCmd::Settings),
+        ID_REFRESH => Some(MenuCmd::Refresh),
         ID_QUIT => Some(MenuCmd::Quit),
         _ => None,
     }

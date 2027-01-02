@@ -61,6 +61,120 @@ impl Date {
     pub fn weekday_mon0(self) -> u32 {
         (self.to_days() + 3).rem_euclid(7) as u32
     }
+
+    /// Parses a strict `YYYY-MM-DD` date, rejecting impossible dates.
+    pub fn parse(text: &str) -> Option<Self> {
+        let bytes = text.as_bytes();
+        if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+            return None;
+        }
+        let year = text[0..4].parse().ok()?;
+        let month = text[5..7].parse().ok()?;
+        let day = text[8..10].parse().ok()?;
+        let date = Self::new(year, month, day);
+        (date.month == month && date.day == day && (1..=12).contains(&month))
+            .then_some(date)
+            .filter(|d| Self::from_days(d.to_days()) == *d)
+    }
+
+    pub fn format(self) -> String {
+        format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
+    }
+}
+
+/// A task due value already normalised to the user's local calendar:
+/// a local date and, when the task has one, local minutes since midnight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Due {
+    pub date: Date,
+    pub minutes: Option<u16>,
+}
+
+fn parse_clock(text: &str) -> Option<(u16, u16, u16)> {
+    let mut parts = text.split(':');
+    let hour: u16 = parts.next()?.parse().ok()?;
+    let minute: u16 = parts.next()?.parse().ok()?;
+    let second: u16 = parts.next().unwrap_or("0").parse().ok()?;
+    if parts.next().is_some() || hour >= 24 || minute >= 60 || second >= 60 {
+        return None;
+    }
+    Some((hour, minute, second))
+}
+
+/// Parses an ISO-8601 instant (`...Z` or with `+HH:MM` / `-HH:MM` offset)
+/// into Unix seconds. Seconds are truncated to whole seconds.
+pub fn parse_iso_instant(text: &str) -> Option<i64> {
+    let text = text.trim();
+    let (date_part, rest) = text.split_once('T').or_else(|| text.split_once(' '))?;
+    let date = Date::parse(date_part)?;
+    let (clock_part, offset_secs) = if let Some(clock) = rest.strip_suffix('Z') {
+        (clock, 0i64)
+    } else if let Some((clock, sign, off)) = split_offset(rest) {
+        let (oh, om) = off.split_once(':')?;
+        let oh: i64 = oh.parse().ok()?;
+        let om: i64 = om.parse().ok()?;
+        let delta = oh * 3600 + om * 60;
+        if sign == '+' {
+            (clock, delta)
+        } else {
+            (clock, -delta)
+        }
+    } else {
+        // Naive local datetime: no offset, not an instant.
+        return None;
+    };
+    // Ignore fractional seconds, keep HH:MM:SS.
+    let clock = clock_part.split('.').next()?;
+    let (h, m, s) = parse_clock(clock)?;
+    Some(
+        date.to_days() * 86_400 + i64::from(h) * 3600 + i64::from(m) * 60 + i64::from(s)
+            - offset_secs,
+    )
+}
+
+fn split_offset(rest: &str) -> Option<(&str, char, &str)> {
+    let idx = rest.rfind(['+', '-'])?;
+    let sign = rest[idx..].chars().next()?;
+    Some((&rest[..idx], sign, &rest[idx + 1..]))
+}
+
+/// Normalises any Todoist `due.date` form (floating date, naive local
+/// datetime, or UTC/offset instant such as quick-add) to a local `Due`.
+/// `utc_to_local` maps Unix seconds to local `(Date, minutes)`; the shell
+/// supplies Windows' own time-zone conversion and tests a deterministic one.
+pub fn normalize_due(raw: &str, utc_to_local: &dyn Fn(i64) -> (Date, u16)) -> Option<Due> {
+    let text = raw.trim();
+    if let Some(date) = Date::parse(text) {
+        return Some(Due {
+            date,
+            minutes: None,
+        });
+    }
+    if let Some(instant) = parse_iso_instant(text) {
+        let (date, minutes) = utc_to_local(instant);
+        return Some(Due {
+            date,
+            minutes: Some(minutes),
+        });
+    }
+    let (date_part, rest) = text.split_once('T').or_else(|| text.split_once(' '))?;
+    let date = Date::parse(date_part)?;
+    let clock = rest.split('.').next()?;
+    let (h, m, _) = parse_clock(clock)?;
+    Some(Due {
+        date,
+        minutes: Some((h * 60 + m).min(23 * 60 + 59)),
+    })
+}
+
+/// Naive local datetime string accepted by Todoist for `due_datetime`.
+pub fn format_naive_datetime(date: Date, minutes: u16) -> String {
+    format!(
+        "{}T{:02}:{:02}:00",
+        date.format(),
+        minutes / 60,
+        minutes % 60
+    )
 }
 
 /// Task priority as shown in the panel. Todoist API values are 1 (normal)
@@ -96,6 +210,9 @@ pub struct Task {
     pub due_minutes: Option<u16>,
     pub priority: Priority,
     pub completed: bool,
+    /// Todoist recurring tasks advance their date on completion instead of
+    /// disappearing.
+    pub recurring: bool,
 }
 
 /// Today view: overdue tasks in their own group, then today's.
@@ -110,7 +227,11 @@ fn by_time_then_title(tasks: &mut Vec<&Task>) {
     tasks.sort_by(|a, b| {
         a.due
             .cmp(&b.due)
-            .then(a.due_minutes.cmp(&b.due_minutes))
+            .then(
+                a.due_minutes
+                    .unwrap_or(u16::MAX)
+                    .cmp(&b.due_minutes.unwrap_or(u16::MAX)),
+            )
             .then(a.title.cmp(&b.title))
     });
 }
@@ -183,6 +304,7 @@ mod tests {
             due_minutes: minutes,
             priority: Priority::Normal,
             completed: false,
+            recurring: false,
         }
     }
 
@@ -260,5 +382,80 @@ mod tests {
         assert!(Priority::High.shows_dot());
         assert!(!Priority::Medium.shows_dot());
         assert!(!Priority::Normal.shows_dot());
+    }
+
+    #[test]
+    fn untimed_tasks_sort_after_timed_ones() {
+        let today = Date::new(2026, 12, 24);
+        let tasks = vec![
+            task("sin-hora", Some(today), None),
+            task("tarde", Some(today), Some(15 * 60)),
+            task("pronto", Some(today), Some(10 * 60)),
+        ];
+        let view = today_view(&tasks, today);
+        assert_eq!(
+            view.today.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            ["pronto", "tarde", "sin-hora"]
+        );
+    }
+
+    #[test]
+    fn parses_dates_and_rejects_impossible_ones() {
+        assert_eq!(Date::parse("2027-01-02"), Some(Date::new(2027, 1, 2)));
+        assert_eq!(Date::parse("2027-02-29"), None);
+        assert_eq!(Date::parse("2028-02-29"), Some(Date::new(2028, 2, 29)));
+        assert_eq!(Date::parse("2027-1-2"), None);
+        assert_eq!(Date::new(2027, 1, 2).format(), "2027-01-02");
+    }
+
+    #[test]
+    fn normalizes_floating_date_and_naive_local_datetime() {
+        let never = |_| panic!("floating/naive values must not use the UTC converter");
+        assert_eq!(
+            normalize_due("2027-01-02", &never),
+            Some(Due {
+                date: Date::new(2027, 1, 2),
+                minutes: None
+            })
+        );
+        assert_eq!(
+            normalize_due("2027-01-02T09:30:00", &never),
+            Some(Due {
+                date: Date::new(2027, 1, 2),
+                minutes: Some(9 * 60 + 30)
+            })
+        );
+    }
+
+    #[test]
+    fn normalizes_utc_and_offset_instants_to_local_time() {
+        let expected = Date::new(2027, 1, 2).to_days() * 86_400 + 8 * 3600 + 30 * 60;
+        let converter = |secs: i64| {
+            assert_eq!(secs, expected);
+            (Date::new(2027, 1, 2), 9 * 60 + 30)
+        };
+        assert_eq!(
+            normalize_due("2027-01-02T08:30:00Z", &converter),
+            Some(Due {
+                date: Date::new(2027, 1, 2),
+                minutes: Some(9 * 60 + 30)
+            })
+        );
+        assert_eq!(
+            normalize_due("2027-01-02T09:30:00+01:00", &converter),
+            Some(Due {
+                date: Date::new(2027, 1, 2),
+                minutes: Some(9 * 60 + 30)
+            })
+        );
+        assert_eq!(parse_iso_instant("not-a-date"), None);
+    }
+
+    #[test]
+    fn formats_naive_datetime_for_todoist() {
+        assert_eq!(
+            format_naive_datetime(Date::new(2027, 1, 3), 9 * 60 + 5),
+            "2027-01-03T09:05:00"
+        );
     }
 }

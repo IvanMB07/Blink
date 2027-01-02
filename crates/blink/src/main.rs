@@ -6,6 +6,12 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod api;
+#[cfg(windows)]
+mod cache;
+#[cfg(windows)]
+mod clock;
+#[cfg(windows)]
 mod config;
 #[cfg(windows)]
 mod credentials;
@@ -17,6 +23,8 @@ mod icon;
 mod panel;
 #[cfg(windows)]
 mod startup;
+#[cfg(windows)]
+mod sync;
 #[cfg(windows)]
 mod tray;
 #[cfg(windows)]
