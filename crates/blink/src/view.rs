@@ -1351,7 +1351,7 @@ unsafe fn draw_calendar(p: &Painter, st: &State, lw: i32, top: i32) -> i32 {
         let x = PAD + g.cell_w * (idx % 7);
         let row_top = g.grid_top + g.row_h * (idx / 7);
         let cx = x + g.cell_w / 2;
-        let cy = row_top + 14;
+        let cy = row_top + g.row_h / 2;
         let date = Date::new(st.today.year, st.today.month, day as u32);
         if date == st.today {
             p.circle(cx, cy, 12, Some(ACCENT), ACCENT);
@@ -1584,18 +1584,18 @@ unsafe fn draw(p: &Painter, st: &State, lw: i32, lh: i32) {
         return;
     }
     // Header: app icon (left), date (center), refresh (right).
-    // App icon: loaded from embedded ICO (assets/icon/blink.ico), 22px logical.
-    let icon_size = 22;
+    // App icon: loaded from embedded ICO (assets/icon/blink.ico), 28px logical.
+    let icon_size = 28;
     let icon_x = PAD;
-    let icon_y = 10;
+    let icon_y = 8;
     // Try to draw the loaded app icon bitmap
     let app_icon = RENDERER.with(|r| r.borrow().app_icon.clone());
     if let Some(icon) = app_icon {
         let dr = D2D_RECT_F {
             left: icon_x as f32,
             top: icon_y as f32,
-            right: (icon_x + 22) as f32,
-            bottom: (icon_y + 22) as f32,
+            right: (icon_x + icon_size) as f32,
+            bottom: (icon_y + icon_size) as f32,
         };
         unsafe {
             p.rt.DrawBitmap(
@@ -1616,7 +1616,7 @@ unsafe fn draw(p: &Painter, st: &State, lw: i32, lh: i32) {
     );
     p.text(
         &date,
-        rect(PAD + icon_size + 10, 10, lw - PAD - 62, 33),
+        rect(PAD + icon_size + 10, 10, lw - PAD - 62, 34),
         TEXT,
         13,
         true,
@@ -1806,14 +1806,11 @@ unsafe fn draw(p: &Painter, st: &State, lw: i32, lh: i32) {
     let qr = rect(PAD, qy + 9, lw - PAD, lh - 9);
     let border = if st.quick_focus { ACCENT } else { BORDER };
     p.round(qr, 10, SURFACE2, border);
-    p.text(
-        "+",
-        rect(qr.left + 10, qr.top, qr.left + 28, qr.bottom),
-        if st.quick_focus { ACCENT } else { MUTED },
-        17,
-        true,
-        T_CENTER,
-    );
+    let plus_cx = qr.left + 19;
+    let plus_cy = (qr.top + qr.bottom) / 2;
+    let plus_color = if st.quick_focus { ACCENT } else { MUTED };
+    p.line(plus_cx - 5, plus_cy, plus_cx + 5, plus_cy, plus_color, 1);
+    p.line(plus_cx, plus_cy - 5, plus_cx, plus_cy + 5, plus_color, 1);
     let qtext = rect(qr.left + 32, qr.top, qr.right - 10, qr.bottom);
     if let Some(msg) = &st.quick_confirmation {
         p.text(msg, qtext, ACCENT, 13, false, T_LEFT);
@@ -2269,8 +2266,8 @@ pub fn on_click(hwnd: HWND, x: i32, y: i32) {
                         } else {
                             yy + h / 2
                         };
-                        let post = rect(lw - PAD - 62, title_cy - 12, lw - PAD - 35, title_cy + 12);
-                        let open = rect(lw - PAD - 35, title_cy - 12, lw - PAD - 8, title_cy + 12);
+                        let post = rect(lw - PAD - 68, title_cy - 12, lw - PAD - 40, title_cy + 12);
+                        let open = rect(lw - PAD - 42, title_cy - 12, lw - PAD - 14, title_cy + 12);
                         if point_in(post, lx, ly) {
                             action = Some(((*task).clone(), 1));
                         } else if point_in(open, lx, ly) {
@@ -2750,13 +2747,18 @@ pub fn on_keydown(hwnd: HWND, vk: u16) -> bool {
 
 /// Character input for the custom-drawn token field and quick-add input.
 pub fn on_char(hwnd: HWND, ch: u32) {
+    let ctrl = key_down(VK_CONTROL.0);
     let changed = with_state(|st| {
         if st.settings_open {
             if !st.settings.token_focus {
                 return false;
             }
             if ch == 8 {
-                return st.settings.token_input.pop().is_some();
+                return if ctrl {
+                    delete_word_backward(&mut st.settings.token_input)
+                } else {
+                    st.settings.token_input.pop().is_some()
+                };
             }
             let Some(c) = char::from_u32(ch) else {
                 return false;
@@ -2771,7 +2773,11 @@ pub fn on_char(hwnd: HWND, ch: u32) {
             return false;
         }
         if ch == 8 {
-            return st.quick_input.pop().is_some();
+            return if ctrl {
+                delete_word_backward(&mut st.quick_input)
+            } else {
+                st.quick_input.pop().is_some()
+            };
         }
         let Some(c) = char::from_u32(ch) else {
             return false;
@@ -2785,5 +2791,35 @@ pub fn on_char(hwnd: HWND, ch: u32) {
     });
     if changed {
         invalidate(hwnd);
+    }
+}
+
+fn delete_word_backward(text: &mut String) -> bool {
+    let before = text.len();
+    while text.chars().next_back().is_some_and(char::is_whitespace) {
+        text.pop();
+    }
+    while text.chars().next_back().is_some_and(|c| !c.is_whitespace()) {
+        text.pop();
+    }
+    text.len() != before
+}
+
+#[cfg(test)]
+mod tests {
+    use super::delete_word_backward;
+
+    #[test]
+    fn ctrl_backspace_deletes_the_previous_word() {
+        let mut text = "hola mundo".to_string();
+        assert!(delete_word_backward(&mut text));
+        assert_eq!(text, "hola ");
+    }
+
+    #[test]
+    fn ctrl_backspace_removes_trailing_spaces_and_previous_word() {
+        let mut text = "hola   ".to_string();
+        assert!(delete_word_backward(&mut text));
+        assert_eq!(text, "");
     }
 }
