@@ -48,3 +48,11 @@ Approved by Ivan on 2027-01-01 with the mini monthly calendar as the only additi
 
 ---
 *Approved in F0 (2027-01-01). Visual direction (mock-up) is deferred and does not block F1.*
+## Addendum — 2027-01-02
+
+F1 decisions are closed (Win32 native, personal token, gitflow/CI/TDD;
+see DECISIONS.md D3, D4, D8). F3, F4 and F5 are implemented and merged
+into `develop` (PR #3), verified with the author's real account. One
+scope addition approved by Ivan on 2027-01-02: a small read-only task
+detail view (name and description, no editing), to be built in F6.
+Quick-add date behaviour is recorded in DECISIONS.md D10.
