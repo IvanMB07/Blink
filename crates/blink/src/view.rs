@@ -1,43 +1,53 @@
-//! Panel face (F2 session 2): GDI drawing of the approved sketch
-//! (docs/mockups/popover.html) over fake data grouped by blink-core.
-//! In F3 only the data source changes. Actions are drawn, not wired.
+//! Panel face and settings, drawn with Direct2D + DirectWrite (antialiased,
+//! DPI-scaled) over real Todoist data cached locally. One window, one state
+//! machine; network work is dispatched to `sync` background threads.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 
-use blink_core::{
-    calendar_dots, tasks_on, today_view, upcoming_view, Date, Hotkey, Priority, Task,
+use blink_core::{calendar_dots, tasks_on, today_view, upcoming_view, Date, Hotkey, Task};
+use windows::core::w;
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
 };
-use windows::Win32::Foundation::{COLORREF, HWND, RECT};
-use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
-    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect,
-    GetStockObject, InvalidateRect, LineTo, MoveToEx, RoundRect, SelectObject, SetBkMode,
-    SetTextColor, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
-    DT_VCENTER, HDC, HFONT, NULL_BRUSH, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+use windows::Win32::Graphics::Direct2D::{
+    D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_FEATURE_LEVEL_DEFAULT, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+    D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE,
 };
+use windows::Win32::Graphics::DirectWrite::{
+    DWriteCreateFactory, IDWriteFactory, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL,
+    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS,
+    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, HDC, PAINTSTRUCT};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL,
-    VK_ESCAPE, VK_MENU, VK_SHIFT, VK_V,
+    VK_ESCAPE, VK_MENU, VK_RETURN, VK_SHIFT, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, SetTimer};
+use windows_numerics::Vector2;
 
-use crate::{credentials, util};
+use crate::api::ApiError;
+use crate::cache::{self, CacheData};
+use crate::sync::{self, Event};
+use crate::{clock, credentials, util};
 
-const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
-    COLORREF((r as u32) | ((g as u32) << 8) | ((b as u32) << 16))
-}
-const BG: COLORREF = rgb(0x19, 0x1B, 0x20);
-const SURFACE: COLORREF = rgb(0x22, 0x25, 0x2B);
-const SURFACE2: COLORREF = rgb(0x25, 0x28, 0x30);
-const BORDER: COLORREF = rgb(0x30, 0x34, 0x3C);
-const TEXT: COLORREF = rgb(0xEC, 0xEE, 0xF2);
-const MUTED: COLORREF = rgb(0x92, 0x98, 0xA3);
-const ACCENT: COLORREF = rgb(0xFF, 0x7B, 0x1D);
-const ACCENT_HOVER: COLORREF = rgb(0xFF, 0x8D, 0x3D);
-const BORDER_HOVER: COLORREF = rgb(0x45, 0x4B, 0x57);
-const HOVER: COLORREF = rgb(0x2E, 0x33, 0x3D);
+const PAD: i32 = 18;
+const HEADER_H: i32 = 96;
+const BANNER_SPACE: i32 = 38;
+const QUICK_H: i32 = 54;
+const GROUP_H: i32 = 28;
+const ROW_H: i32 = 40;
+const ROW_H_WHEN: i32 = 46;
+const STALE_SECS: i64 = 60;
 
 const DAYS: [&str; 7] = [
     "lunes",
@@ -48,6 +58,7 @@ const DAYS: [&str; 7] = [
     "sábado",
     "domingo",
 ];
+const DAYS_SHORT: [&str; 7] = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const MONTHS: [&str; 12] = [
     "enero",
     "febrero",
@@ -62,18 +73,60 @@ const MONTHS: [&str; 12] = [
     "noviembre",
     "diciembre",
 ];
+const MONTHS_SHORT: [&str; 12] = [
+    "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic",
+];
+const MONTHS_CAP: [&str; 12] = [
+    "Enero",
+    "Febrero",
+    "Marzo",
+    "Abril",
+    "Mayo",
+    "Junio",
+    "Julio",
+    "Agosto",
+    "Septiembre",
+    "Octubre",
+    "Noviembre",
+    "Diciembre",
+];
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Color(u8, u8, u8);
+
+const fn rgb(r: u8, g: u8, b: u8) -> Color {
+    Color(r, g, b)
+}
+
+const BG: Color = rgb(0x19, 0x1B, 0x20);
+const SURFACE: Color = rgb(0x22, 0x25, 0x2B);
+const SURFACE2: Color = rgb(0x25, 0x28, 0x30);
+const BORDER: Color = rgb(0x30, 0x34, 0x3C);
+const TEXT: Color = rgb(0xEC, 0xEE, 0xF2);
+const MUTED: Color = rgb(0x92, 0x98, 0xA3);
+const ACCENT: Color = rgb(0xFF, 0x7B, 0x1D);
+const ACCENT_HOVER: Color = rgb(0xFF, 0x8D, 0x3D);
+const BORDER_HOVER: Color = rgb(0x45, 0x4B, 0x57);
+const HOVER: Color = rgb(0x2E, 0x33, 0x3D);
+
+const T_LEFT: u32 = 0;
+const T_CENTER: u32 = 1;
+const T_RIGHT: u32 = 2;
+const T_ELLIPSIS: u32 = 4;
+const T_MASK: u32 = 3;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Today,
     Upcoming,
     Calendar,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Control {
     Back,
     Gear,
+    Refresh,
     TokenField,
     Save,
     Replace,
@@ -82,6 +135,9 @@ enum Control {
     Link,
     HotkeyField,
     Startup,
+    Connect,
+    BannerRetry,
+    BannerSettings,
 }
 
 struct SettingsState {
@@ -114,6 +170,13 @@ impl Default for SettingsState {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Banner {
+    text: &'static str,
+    settings: bool,
+    retry: bool,
+}
+
 struct State {
     tab: Tab,
     settings_open: bool,
@@ -124,10 +187,80 @@ struct State {
     selected_day: Option<Date>,
     tasks: Vec<Task>,
     today: Date,
+    connected: bool,
+    syncing: bool,
+    last_sync: Option<i64>,
+    sync_token: Option<String>,
+    error: Option<Banner>,
+    pending_sync: bool,
+    generation: u64,
+    quick_input: String,
+    quick_focus: bool,
+    quick_pending: bool,
+    pending_complete: HashSet<String>,
+    pending_postpone: HashSet<String>,
 }
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    static RENDERER: RefCell<Renderer> = const { RefCell::new(Renderer::new()) };
+}
+
+struct Renderer {
+    factory: Option<ID2D1Factory>,
+    dwrite: Option<IDWriteFactory>,
+    target: Option<ID2D1DCRenderTarget>,
+}
+
+impl Renderer {
+    const fn new() -> Self {
+        Self {
+            factory: None,
+            dwrite: None,
+            target: None,
+        }
+    }
+
+    /// A DC render target rasterises in software straight onto the window's
+    /// paint DC: it keeps Direct2D/DirectWrite antialiasing without loading
+    /// the D3D11 driver stack, so the resident app stays a few MB.
+    unsafe fn ensure(&mut self) {
+        if self.factory.is_none() {
+            self.factory =
+                D2D1CreateFactory::<ID2D1Factory>(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).ok();
+        }
+        if self.dwrite.is_none() {
+            self.dwrite = DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED).ok();
+        }
+        if self.target.is_some() {
+            return;
+        }
+        let Some(factory) = self.factory.as_ref() else {
+            return;
+        };
+        let props = D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_IGNORE,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            usage: Default::default(),
+            minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+        };
+        if let Ok(target) = factory.CreateDCRenderTarget(&props) {
+            target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
+            self.target = Some(target);
+        }
+    }
+}
+
+pub fn release_render() {
+    RENDERER.with(|r| {
+        let mut renderer = r.borrow_mut();
+        renderer.target = None;
+    });
 }
 
 fn today() -> Date {
@@ -135,139 +268,83 @@ fn today() -> Date {
     Date::new(st.wYear as i32, st.wMonth as u32, st.wDay as u32)
 }
 
-fn fake_tasks(today: Date) -> Vec<Task> {
-    let t = |id: &str, title: &str, offset: i64, mins: Option<u16>, p: Priority| Task {
-        id: id.into(),
-        title: title.into(),
-        due: Some(today.add_days(offset)),
-        due_minutes: mins,
-        priority: p,
-        completed: false,
+fn fresh_state() -> State {
+    let today = today();
+    let connected = credentials::has_token();
+    let cached = cache::load();
+    let (tasks, sync_token, last_sync) = match cached {
+        Some(c) => (c.tasks, Some(c.sync_token), c.last_sync),
+        None => (Vec::new(), None, None),
     };
-    vec![
-        t(
-            "1",
-            "Entregar práctica de Riesgos",
-            -2,
-            None,
-            Priority::High,
-        ),
-        t("2", "Revisar correo de Marian", -1, None, Priority::Normal),
-        t(
-            "3",
-            "Actualizar CV para NTT DATA",
-            -1,
-            Some(17 * 60),
-            Priority::Normal,
-        ),
-        t(
-            "4",
-            "Estudiar tema 4 de Seguridad",
-            0,
-            Some(10 * 60),
-            Priority::High,
-        ),
-        t(
-            "5",
-            "Hacer tests del simulador",
-            0,
-            Some(12 * 60 + 30),
-            Priority::Normal,
-        ),
-        t(
-            "6",
-            "Preparar presentación MARISMA",
-            0,
-            Some(18 * 60),
-            Priority::Normal,
-        ),
-        t(
-            "7",
-            "Comprar microSD para la cámara",
-            0,
-            None,
-            Priority::Normal,
-        ),
-        t("8", "Llamar a casa", 0, Some(21 * 60), Priority::Normal),
-        t(
-            "9",
-            "Revisión nocturna en Luma",
-            0,
-            Some(23 * 60 + 30),
-            Priority::Normal,
-        ),
-        t(
-            "10",
-            "Sesión 3 de Blink: ajustes",
-            1,
-            Some(11 * 60),
-            Priority::Normal,
-        ),
-        t("11", "Gimnasio", 1, Some(19 * 60), Priority::Normal),
-        t(
-            "12",
-            "Defensa ESIBuy y MARISMA",
-            3,
-            Some(9 * 60),
-            Priority::High,
-        ),
-        t(
-            "13",
-            "Examen de Seguridad",
-            3,
-            Some(16 * 60),
-            Priority::High,
-        ),
-        t(
-            "14",
-            "Reunión NTT DATA",
-            7,
-            Some(13 * 60 + 30),
-            Priority::Normal,
-        ),
-        t(
-            "15",
-            "Examen Sistemas Inteligentes",
-            14,
-            None,
-            Priority::High,
-        ),
-    ]
+    State {
+        tab: Tab::Today,
+        settings_open: false,
+        settings: SettingsState {
+            token_saved: connected,
+            ..Default::default()
+        },
+        hover_control: None,
+        hover_row: None,
+        scroll: 0,
+        selected_day: Some(today),
+        tasks,
+        today,
+        connected,
+        syncing: false,
+        last_sync,
+        sync_token,
+        error: None,
+        pending_sync: false,
+        generation: 0,
+        quick_input: String::new(),
+        quick_focus: false,
+        quick_pending: false,
+        pending_complete: HashSet::new(),
+        pending_postpone: HashSet::new(),
+    }
 }
 
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
-        let st = s.get_or_insert_with(|| {
-            let today = today();
-            State {
-                tab: Tab::Today,
-                settings_open: false,
-                settings: SettingsState::default(),
-                hover_control: None,
-                hover_row: None,
-                scroll: 0,
-                selected_day: Some(today),
-                tasks: fake_tasks(today),
-                today,
-            }
-        });
+        let st = s.get_or_insert_with(fresh_state);
         f(st)
     })
 }
 
-pub fn reset_on_show() {
-    with_state(|st| {
-        st.today = today();
+pub fn reset_on_show(hwnd: HWND) {
+    let stale = with_state(|st| {
+        let new_today = today();
+        if st.today != new_today && st.selected_day == Some(st.today) {
+            st.selected_day = Some(new_today);
+        }
+        st.today = new_today;
+        st.settings_open = false;
         st.scroll = 0;
         st.hover_row = None;
         st.hover_control = None;
-        if st.settings_open {
-            st.settings.startup_on = crate::startup::is_enabled();
-            st.settings.hotkey = crate::panel::active_hotkey();
-            st.settings.hotkey_capture = false;
-        }
+        st.quick_focus = false;
+        st.connected = credentials::has_token();
+        st.settings.token_saved = st.connected;
+        st.connected
+            && !st.syncing
+            && (st.error.is_some()
+                || st
+                    .last_sync
+                    .map(|t| clock::now_unix() - t >= STALE_SECS)
+                    .unwrap_or(true))
     });
+    if stale {
+        trigger_sync(hwnd);
+    }
+    invalidate(hwnd);
+}
+
+pub fn periodic_sync(hwnd: HWND) {
+    let should = with_state(|st| st.connected && !st.syncing);
+    if should {
+        trigger_sync(hwnd);
+    }
 }
 
 /// Opens the settings view inside the panel, keeping the current tab for
@@ -287,108 +364,224 @@ fn refresh_settings(st: &mut State) {
     st.settings.hotkey_message = None;
     st.settings.startup_on = crate::startup::is_enabled();
     st.settings.startup_message = None;
+    st.quick_focus = false;
 }
 
 pub fn open_settings() {
     with_state(refresh_settings);
 }
 
-struct Painter {
-    dc: HDC,
+struct Painter<'a> {
+    rt: &'a ID2D1DCRenderTarget,
+    dwrite: &'a IDWriteFactory,
     scale: f32,
 }
-impl Painter {
-    fn s(&self, v: i32) -> i32 {
-        (v as f32 * self.scale).round() as i32
+
+impl<'a> Painter<'a> {
+    fn p(&self, v: i32) -> f32 {
+        v as f32 * self.scale
     }
-    /// Scales a logical-coordinate rectangle to device pixels.
-    fn r(&self, r: RECT) -> RECT {
-        rect(
-            self.s(r.left),
-            self.s(r.top),
-            self.s(r.right),
-            self.s(r.bottom),
-        )
-    }
-    unsafe fn fill(&self, r: RECT, color: COLORREF) {
-        let brush = CreateSolidBrush(color);
-        FillRect(self.dc, &r, brush);
-        let _ = DeleteObject(brush.into());
-    }
-    unsafe fn round(&self, r: RECT, radius: i32, fill: COLORREF, border: COLORREF) {
-        let brush = CreateSolidBrush(fill);
-        let pen = CreatePen(PS_SOLID, 1, border);
-        let old_b = SelectObject(self.dc, brush.into());
-        let old_p = SelectObject(self.dc, pen.into());
-        let _ = RoundRect(self.dc, r.left, r.top, r.right, r.bottom, radius, radius);
-        SelectObject(self.dc, old_b);
-        SelectObject(self.dc, old_p);
-        let _ = DeleteObject(brush.into());
-        let _ = DeleteObject(pen.into());
-    }
-    unsafe fn circle(&self, cx: i32, cy: i32, rad: i32, fill: Option<COLORREF>, border: COLORREF) {
-        let pen = CreatePen(PS_SOLID, self.s(1).max(1), border);
-        let old_p = SelectObject(self.dc, pen.into());
-        let (brush, old_b) = match fill {
-            Some(c) => {
-                let b = CreateSolidBrush(c);
-                (Some(b), SelectObject(self.dc, b.into()))
-            }
-            None => (None, SelectObject(self.dc, GetStockObject(NULL_BRUSH))),
-        };
-        let _ = Ellipse(self.dc, cx - rad, cy - rad, cx + rad, cy + rad);
-        SelectObject(self.dc, old_p);
-        SelectObject(self.dc, old_b);
-        let _ = DeleteObject(pen.into());
-        if let Some(b) = brush {
-            let _ = DeleteObject(b.into());
+
+    fn color(c: Color) -> D2D1_COLOR_F {
+        D2D1_COLOR_F {
+            r: c.0 as f32 / 255.0,
+            g: c.1 as f32 / 255.0,
+            b: c.2 as f32 / 255.0,
+            a: 1.0,
         }
     }
-    unsafe fn line(&self, x1: i32, y1: i32, x2: i32, y2: i32, color: COLORREF, width: i32) {
-        let pen = CreatePen(PS_SOLID, width, color);
-        let old = SelectObject(self.dc, pen.into());
-        let _ = MoveToEx(self.dc, x1, y1, None);
-        let _ = LineTo(self.dc, x2, y2);
-        SelectObject(self.dc, old);
-        let _ = DeleteObject(pen.into());
+
+    fn brush(&self, c: Color) -> Option<windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush> {
+        let cf = Self::color(c);
+        unsafe { self.rt.CreateSolidColorBrush(&cf, None).ok() }
     }
-    unsafe fn text(
+
+    fn dr(&self, r: RECT) -> D2D_RECT_F {
+        D2D_RECT_F {
+            left: self.p(r.left),
+            top: self.p(r.top),
+            right: self.p(r.right),
+            bottom: self.p(r.bottom),
+        }
+    }
+
+    fn fill(&self, r: RECT, color: Color) {
+        if let Some(b) = self.brush(color) {
+            let dr = self.dr(r);
+            unsafe {
+                self.rt.FillRectangle(&dr, &b);
+            }
+        }
+    }
+
+    fn round(&self, r: RECT, radius: i32, fill: Color, border: Color) {
+        let rr = D2D1_ROUNDED_RECT {
+            rect: self.dr(r),
+            radiusX: self.p(radius),
+            radiusY: self.p(radius),
+        };
+        unsafe {
+            if let Some(b) = self.brush(fill) {
+                self.rt.FillRoundedRectangle(&rr, &b);
+            }
+            if fill != border {
+                if let Some(pen) = self.brush(border) {
+                    self.rt.DrawRoundedRectangle(&rr, &pen, self.scale, None);
+                }
+            }
+        }
+    }
+
+    fn stroke_round(&self, r: RECT, radius: i32, border: Color) {
+        let rr = D2D1_ROUNDED_RECT {
+            rect: self.dr(r),
+            radiusX: self.p(radius),
+            radiusY: self.p(radius),
+        };
+        if let Some(pen) = self.brush(border) {
+            unsafe {
+                self.rt.DrawRoundedRectangle(&rr, &pen, self.scale, None);
+            }
+        }
+    }
+
+    fn circle(&self, cx: i32, cy: i32, rad: i32, fill: Option<Color>, border: Color) {
+        let ellipse = D2D1_ELLIPSE {
+            point: Vector2::new(self.p(cx), self.p(cy)),
+            radiusX: self.p(rad),
+            radiusY: self.p(rad),
+        };
+        unsafe {
+            if let Some(c) = fill {
+                if let Some(b) = self.brush(c) {
+                    self.rt.FillEllipse(&ellipse, &b);
+                }
+            } else if let Some(pen) = self.brush(border) {
+                self.rt
+                    .DrawEllipse(&ellipse, &pen, self.scale.max(1.0), None);
+            }
+        }
+    }
+
+    fn line(&self, x1: i32, y1: i32, x2: i32, y2: i32, color: Color, width: i32) {
+        if let Some(b) = self.brush(color) {
+            unsafe {
+                self.rt.DrawLine(
+                    Vector2::new(self.p(x1), self.p(y1)),
+                    Vector2::new(self.p(x2), self.p(y2)),
+                    &b,
+                    self.p(width.max(1)),
+                    None,
+                );
+            }
+        }
+    }
+
+    fn text_format(
         &self,
-        text: &str,
-        mut r: RECT,
-        color: COLORREF,
         size: i32,
         bold: bool,
-        flags: windows::Win32::Graphics::Gdi::DRAW_TEXT_FORMAT,
-    ) {
-        let font: HFONT = CreateFontW(
-            -self.s(size),
-            0,
-            0,
-            0,
-            if bold { 600 } else { 400 },
-            0,
-            0,
-            0,
-            windows::Win32::Graphics::Gdi::FONT_CHARSET(0),
-            windows::Win32::Graphics::Gdi::FONT_OUTPUT_PRECISION(0),
-            windows::Win32::Graphics::Gdi::FONT_CLIP_PRECISION(0),
-            windows::Win32::Graphics::Gdi::FONT_QUALITY(0),
-            0,
-            windows::core::w!("Segoe UI"),
-        );
-        let old = SelectObject(self.dc, font.into());
-        SetTextColor(self.dc, color);
-        SetBkMode(self.dc, TRANSPARENT);
-        let mut wide: Vec<u16> = text.encode_utf16().collect();
-        DrawTextW(
-            self.dc,
-            &mut wide,
-            &mut r,
-            flags | DT_SINGLELINE | DT_NOPREFIX,
-        );
-        SelectObject(self.dc, old);
-        let _ = DeleteObject(font.into());
+        flags: u32,
+    ) -> Option<windows::Win32::Graphics::DirectWrite::IDWriteTextFormat> {
+        let align = match flags & T_MASK {
+            T_CENTER => DWRITE_TEXT_ALIGNMENT_CENTER,
+            T_RIGHT => DWRITE_TEXT_ALIGNMENT_TRAILING,
+            _ => DWRITE_TEXT_ALIGNMENT_LEADING,
+        };
+        let weight = if bold {
+            DWRITE_FONT_WEIGHT_SEMI_BOLD
+        } else {
+            DWRITE_FONT_WEIGHT_NORMAL
+        };
+        let format = unsafe {
+            self.dwrite
+                .CreateTextFormat(
+                    w!("Segoe UI"),
+                    None,
+                    weight,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    self.p(size),
+                    w!("es-ES"),
+                )
+                .ok()?
+        };
+        unsafe {
+            let _ = format.SetTextAlignment(align);
+            let _ = format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            let _ = format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            if flags & T_ELLIPSIS != 0 {
+                if let Ok(sign) = self.dwrite.CreateEllipsisTrimmingSign(&format) {
+                    let trimming = DWRITE_TRIMMING {
+                        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                        delimiter: 0,
+                        delimiterCount: 0,
+                    };
+                    let _ = format.SetTrimming(&trimming, &sign);
+                }
+            }
+        }
+        Some(format)
+    }
+
+    fn text(&self, text: &str, r: RECT, color: Color, size: i32, bold: bool, flags: u32) {
+        if text.is_empty() {
+            return;
+        }
+        let Some(format) = self.text_format(size, bold, flags) else {
+            return;
+        };
+        let Some(brush) = self.brush(color) else {
+            return;
+        };
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let dr = self.dr(r);
+        unsafe {
+            self.rt.DrawText(
+                &wide,
+                &format,
+                &dr,
+                &brush,
+                D2D1_DRAW_TEXT_OPTIONS_NONE,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+    }
+
+    fn text_width(&self, text: &str, size: i32, bold: bool) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        let Some(format) = self.text_format(size, bold, T_LEFT) else {
+            return 0.0;
+        };
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let Ok(layout) = (unsafe {
+            self.dwrite
+                .CreateTextLayout(&wide, &format, 10_000.0, 100.0)
+        }) else {
+            return 0.0;
+        };
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        if unsafe { layout.GetMetrics(&mut metrics) }.is_ok() {
+            metrics.widthIncludingTrailingWhitespace / self.scale
+        } else {
+            0.0
+        }
+    }
+
+    fn push_clip(&self, r: RECT) {
+        let dr = self.dr(r);
+        unsafe {
+            self.rt
+                .PushAxisAlignedClip(&dr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
+    }
+
+    fn pop_clip(&self) {
+        unsafe {
+            self.rt.PopAxisAlignedClip();
+        }
     }
 }
 
@@ -401,10 +594,77 @@ fn rect(l: i32, t: i32, r: i32, b: i32) -> RECT {
     }
 }
 
-/// One drawable row: group header or task. Returns total content height.
+fn point_in(r: RECT, x: i32, y: i32) -> bool {
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+fn content_top(st: &State) -> i32 {
+    HEADER_H + if st.error.is_some() { BANNER_SPACE } else { 0 }
+}
+
+fn bottom_limit(st: &State, lh: i32) -> i32 {
+    if st.connected {
+        lh - QUICK_H
+    } else {
+        lh
+    }
+}
+
+fn day_label(day: Date) -> String {
+    format!(
+        "{}, {} {}",
+        DAYS_SHORT[day.weekday_mon0() as usize],
+        day.day,
+        MONTHS_SHORT[(day.month - 1) as usize]
+    )
+}
+
+fn format_sync_age(last_sync: Option<i64>, today: Date, syncing: bool) -> String {
+    if syncing {
+        return "Sincronizando…".to_string();
+    }
+    let Some(unix) = last_sync else {
+        return "Sin sincronizar".to_string();
+    };
+    let (date, minutes) = clock::unix_to_local(unix);
+    let time = clock::format_minutes(minutes);
+    if date == today {
+        format!("Actualizado {time}")
+    } else {
+        format!(
+            "Actualizado {} {} · {time}",
+            date.day,
+            MONTHS_SHORT[(date.month - 1) as usize]
+        )
+    }
+}
+
 enum Row<'a> {
-    Header(String, bool), // text, overdue
-    Task(&'a Task),
+    Header(String),
+    Hint(String),
+    Task(&'a Task, Option<String>),
+}
+
+fn row_height(row: &Row) -> i32 {
+    match row {
+        Row::Header(_) => GROUP_H,
+        Row::Hint(_) => GROUP_H,
+        Row::Task(_, Some(_)) => ROW_H_WHEN,
+        Row::Task(_, None) => ROW_H,
+    }
+}
+
+fn overdue_when(task: &Task, today: Date) -> Option<String> {
+    let due = task.due?;
+    let day = if due == today.add_days(-1) {
+        "Ayer".to_string()
+    } else {
+        format!("{} {}", due.day, MONTHS_SHORT[(due.month - 1) as usize])
+    };
+    Some(match task.due_minutes {
+        Some(m) => format!("{day}, {}", clock::format_minutes(m)),
+        None => day,
+    })
 }
 
 fn rows_for(st: &State) -> Vec<Row<'_>> {
@@ -413,66 +673,119 @@ fn rows_for(st: &State) -> Vec<Row<'_>> {
         Tab::Today => {
             let v = today_view(&st.tasks, st.today);
             if !v.overdue.is_empty() {
-                rows.push(Row::Header(
-                    format!("ATRASADAS · {}", v.overdue.len()),
-                    true,
-                ));
-                rows.extend(v.overdue.into_iter().map(Row::Task));
+                rows.push(Row::Header(format!("Atrasadas · {}", v.overdue.len())));
+                for task in v.overdue {
+                    rows.push(Row::Task(task, overdue_when(task, st.today)));
+                }
             }
-            rows.push(Row::Header("HOY".into(), false));
-            if v.today.is_empty() {
-                rows.push(Row::Header("Nada para hoy. Día despejado.".into(), false));
+            if !v.today.is_empty() {
+                rows.push(Row::Header(format!("Hoy · {}", v.today.len())));
+                for task in v.today {
+                    rows.push(Row::Task(task, task.due_minutes.map(clock::format_minutes)));
+                }
             }
-            rows.extend(v.today.into_iter().map(Row::Task));
         }
         Tab::Upcoming => {
             for (day, tasks) in upcoming_view(&st.tasks, st.today) {
-                if day <= st.today {
-                    continue;
-                }
                 let label = if day == st.today.add_days(1) {
-                    format!("MAÑANA · {} {}", day.day, MONTHS[(day.month - 1) as usize])
+                    format!("Mañana · {}", day_label(day))
                 } else {
-                    format!(
-                        "{} {} {}",
-                        DAYS[day.weekday_mon0() as usize].to_uppercase(),
-                        day.day,
-                        MONTHS[(day.month - 1) as usize].to_uppercase()
-                    )
+                    day_label(day)
                 };
-                rows.push(Row::Header(label, false));
-                rows.extend(tasks.into_iter().map(Row::Task));
+                rows.push(Row::Header(label));
+                for task in tasks {
+                    rows.push(Row::Task(task, task.due_minutes.map(clock::format_minutes)));
+                }
             }
         }
         Tab::Calendar => {
             if let Some(day) = st.selected_day {
-                rows.push(Row::Header(
+                let label = if day == st.today {
                     format!(
-                        "{} {} {}",
-                        DAYS[day.weekday_mon0() as usize].to_uppercase(),
+                        "Hoy, {} {}",
                         day.day,
-                        MONTHS[(day.month - 1) as usize].to_uppercase()
-                    ),
-                    false,
-                ));
+                        MONTHS_SHORT[(day.month - 1) as usize]
+                    )
+                } else {
+                    day_label(day)
+                };
+                rows.push(Row::Header(label));
                 let tasks = tasks_on(&st.tasks, day);
                 if tasks.is_empty() {
-                    rows.push(Row::Header("Sin tareas este día.".into(), false));
+                    rows.push(Row::Hint("Sin tareas este día.".into()));
+                } else {
+                    for task in tasks {
+                        rows.push(Row::Task(task, task.due_minutes.map(clock::format_minutes)));
+                    }
                 }
-                rows.extend(tasks.into_iter().map(Row::Task));
             }
         }
     }
     rows
 }
 
-const HEADER_H: i32 = 96;
-const ROW_H: i32 = 40;
-const GROUP_H: i32 = 30;
-const QUICK_H: i32 = 52;
+struct CalGeom {
+    month_y: i32,
+    dow_y: i32,
+    grid_top: i32,
+    row_h: i32,
+    cell_w: i32,
+    lead: i32,
+    days: i32,
+    bottom: i32,
+}
 
-fn point_in(r: RECT, x: i32, y: i32) -> bool {
-    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+fn cal_geom(lw: i32, today: Date, top: i32) -> CalGeom {
+    let first = Date::new(today.year, today.month, 1);
+    let lead = first.weekday_mon0() as i32;
+    let days = Date::new(
+        today.year + (today.month == 12) as i32,
+        if today.month == 12 {
+            1
+        } else {
+            today.month + 1
+        },
+        1,
+    )
+    .add_days(-1)
+    .day as i32;
+    let weeks = (lead + days + 6) / 7;
+    let row_h = 34;
+    let grid_top = top + 46;
+    CalGeom {
+        month_y: top,
+        dow_y: top + 24,
+        grid_top,
+        row_h,
+        cell_w: (lw - PAD * 2) / 7,
+        lead,
+        days,
+        bottom: grid_top + weeks * row_h + 10,
+    }
+}
+
+struct BannerGeom {
+    rect: RECT,
+    retry: Option<RECT>,
+    settings: Option<RECT>,
+}
+
+fn banner_geom(lw: i32, banner: Banner) -> BannerGeom {
+    let r = rect(PAD, 94, lw - PAD, 126);
+    let mut right = r.right - 10;
+    let retry = banner.retry.then(|| {
+        let rr = rect(right - 62, r.top + 4, right, r.bottom - 4);
+        right -= 68;
+        rr
+    });
+    let settings = banner
+        .settings
+        .then(|| rect(right - 50, r.top + 4, right, r.bottom - 4));
+    BannerGeom {
+        rect: r,
+        retry,
+        settings,
+    }
 }
 
 struct AccountGeom {
@@ -500,8 +813,8 @@ struct SettingsGeom {
 }
 
 fn settings_geom(lw: i32, s: &SettingsState) -> SettingsGeom {
-    let left = 18;
-    let right = (lw - 18).max(left + 1);
+    let left = PAD;
+    let right = (lw - PAD).max(left + 1);
     let account_label_y = 58;
     let top = account_label_y + 20;
     let saved = s.token_saved && !s.token_editing;
@@ -578,15 +891,34 @@ fn settings_geom(lw: i32, s: &SettingsState) -> SettingsGeom {
     }
 }
 
-unsafe fn draw_section_label(p: &Painter, label: &str, lw: i32, y: i32) {
-    p.text(
-        label,
-        p.r(rect(18, y, lw - 18, y + 14)),
-        MUTED,
-        11,
-        true,
-        DT_LEFT | DT_VCENTER,
-    );
+fn settings_control(g: &SettingsGeom, lx: i32, ly: i32) -> Option<Control> {
+    let a = &g.account;
+    if point_in(g.back, lx, ly) {
+        Some(Control::Back)
+    } else if a.field.is_some_and(|r| point_in(r, lx, ly)) {
+        Some(Control::TokenField)
+    } else if a.save.is_some_and(|r| point_in(r, lx, ly)) {
+        Some(Control::Save)
+    } else if a.replace.is_some_and(|r| point_in(r, lx, ly)) {
+        Some(Control::Replace)
+    } else if a.delete.is_some_and(|r| point_in(r, lx, ly)) {
+        Some(Control::Delete)
+    } else if a.cancel.is_some_and(|r| point_in(r, lx, ly)) {
+        Some(Control::Cancel)
+    } else if point_in(a.link, lx, ly) {
+        Some(Control::Link)
+    } else if point_in(g.hotkey_field, lx, ly) {
+        Some(Control::HotkeyField)
+    } else if point_in(g.startup_row, lx, ly) {
+        Some(Control::Startup)
+    } else {
+        None
+    }
+}
+
+fn connect_button(lw: i32, lh: i32) -> RECT {
+    let base_y = (HEADER_H + lh) / 2;
+    rect(lw / 2 - 75, base_y + 26, lw / 2 + 75, base_y + 60)
 }
 
 unsafe fn draw_input(
@@ -604,20 +936,16 @@ unsafe fn draw_input(
     } else {
         BORDER
     };
-    let pr = p.r(r);
-    p.round(pr, p.s(8), SURFACE2, border);
-    let inner = rect(pr.left + p.s(12), pr.top, pr.right - p.s(10), pr.bottom);
-    if text.is_empty() {
-        p.text(placeholder, inner, MUTED, 13, false, DT_LEFT | DT_VCENTER);
-    } else {
-        p.text(
-            text,
-            inner,
-            TEXT,
-            13,
-            false,
-            DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
-        );
+    p.round(r, 8, SURFACE2, border);
+    let inner = rect(r.left + 12, r.top, r.right - 10, r.bottom);
+    let label = if text.is_empty() { placeholder } else { text };
+    let color = if text.is_empty() { MUTED } else { TEXT };
+    p.text(label, inner, color, 13, false, T_LEFT | T_ELLIPSIS);
+    if focused {
+        let w = p.text_width(text, 13, false);
+        let caret_x = (r.left as f32 + 12.0 + w + 1.0).min(r.right as f32 - 10.0) as i32;
+        let cy = (r.top + r.bottom) / 2;
+        p.line(caret_x, cy - 8, caret_x, cy + 8, ACCENT, 1);
     }
 }
 
@@ -635,15 +963,23 @@ unsafe fn draw_button(p: &Painter, r: RECT, label: &str, primary: bool, hovered:
     };
     let border = if primary { fill } else { BORDER };
     let text_color = if primary { BG } else { TEXT };
-    let pr = p.r(r);
-    p.round(pr, p.s(8), fill, border);
-    p.text(label, pr, text_color, 13, primary, DT_CENTER | DT_VCENTER);
+    p.round(r, 8, fill, border);
+    p.text(label, r, text_color, 13, primary, T_CENTER);
 }
 
-unsafe fn draw_settings(p: &Painter, st: &State, w: i32, h: i32) {
-    p.fill(rect(0, 0, w, h), BG);
-    let pad = p.s(18);
-    let lw = (w as f32 / p.scale).round() as i32;
+unsafe fn draw_section_label(p: &Painter, label: &str, lw: i32, y: i32) {
+    p.text(
+        label,
+        rect(PAD, y, lw - PAD, y + 14),
+        MUTED,
+        11,
+        true,
+        T_LEFT,
+    );
+}
+
+unsafe fn draw_settings(p: &Painter, st: &State, lw: i32, lh: i32) {
+    p.fill(rect(0, 0, lw, lh), BG);
     let g = settings_geom(lw, &st.settings);
     let hover = st.hover_control;
 
@@ -652,42 +988,28 @@ unsafe fn draw_settings(p: &Painter, st: &State, w: i32, h: i32) {
     } else {
         MUTED
     };
-    let cy = p.s(27);
-    let ax = pad + p.s(6);
-    p.line(ax + p.s(8), cy, ax, cy, back_color, p.s(2).max(1));
-    p.line(ax + p.s(5), cy - p.s(5), ax, cy, back_color, p.s(2).max(1));
-    p.line(ax + p.s(5), cy + p.s(5), ax, cy, back_color, p.s(2).max(1));
+    let cy = 27;
+    let ax = PAD + 6;
+    p.line(ax + 8, cy, ax, cy, back_color, 2);
+    p.line(ax + 5, cy - 5, ax, cy, back_color, 2);
+    p.line(ax + 5, cy + 5, ax, cy, back_color, 2);
     p.text(
         "Volver",
-        p.r(rect(36, 14, 84, 40)),
+        rect(36, 14, 84, 40),
         back_color,
         12,
         false,
-        DT_LEFT | DT_VCENTER,
+        T_LEFT,
     );
-    p.text(
-        "Ajustes",
-        p.r(rect(92, 14, lw - 18, 40)),
-        TEXT,
-        19,
-        true,
-        DT_LEFT,
-    );
-    p.line(pad, p.s(50), w - pad, p.s(50), BORDER, 1);
+    p.text("Ajustes", rect(92, 14, lw - 18, 40), TEXT, 19, true, T_LEFT);
+    p.line(PAD, 50, lw - PAD, 50, BORDER, 1);
 
     draw_section_label(p, "CUENTA", lw, g.account_label_y);
     let a = &g.account;
     let saved = st.settings.token_saved && !st.settings.token_editing;
     if saved {
         if let Some(r) = a.saved_text {
-            p.text(
-                "Token guardado",
-                p.r(r),
-                TEXT,
-                13,
-                false,
-                DT_LEFT | DT_VCENTER,
-            );
+            p.text("Token guardado", r, TEXT, 13, false, T_LEFT);
         }
         if let Some(r) = a.replace {
             draw_button(p, r, "Sustituir", false, hover == Some(Control::Replace));
@@ -724,11 +1046,11 @@ unsafe fn draw_settings(p: &Painter, st: &State, w: i32, h: i32) {
     };
     p.text(
         "Dónde consigo mi token",
-        p.r(a.link),
+        a.link,
         link_color,
         12,
         false,
-        DT_LEFT | DT_VCENTER,
+        T_LEFT,
     );
     if let Some(cancel) = a.cancel {
         let color = if hover == Some(Control::Cancel) {
@@ -736,17 +1058,10 @@ unsafe fn draw_settings(p: &Painter, st: &State, w: i32, h: i32) {
         } else {
             MUTED
         };
-        p.text(
-            "Cancelar",
-            p.r(cancel),
-            color,
-            12,
-            false,
-            DT_RIGHT | DT_VCENTER,
-        );
+        p.text("Cancelar", cancel, color, 12, false, T_RIGHT);
     }
     if let Some(msg) = st.settings.token_status {
-        p.text(msg, p.r(a.status), ACCENT, 12, false, DT_RIGHT | DT_VCENTER);
+        p.text(msg, a.status, ACCENT, 12, false, T_RIGHT);
     }
     draw_section_label(p, "ATAJO", lw, g.atajo_label_y);
     if st.settings.hotkey_capture {
@@ -763,32 +1078,25 @@ unsafe fn draw_settings(p: &Painter, st: &State, w: i32, h: i32) {
         );
     }
     if let Some(msg) = st.settings.hotkey_message {
-        p.text(
-            msg,
-            p.r(g.hotkey_msg),
-            ACCENT,
-            12,
-            false,
-            DT_LEFT | DT_VCENTER,
-        );
+        p.text(msg, g.hotkey_msg, ACCENT, 12, false, T_LEFT);
     }
     draw_section_label(p, "INICIO", lw, g.inicio_label_y);
     if hover == Some(Control::Startup) {
         p.round(
-            p.r(rect(12, g.startup_row.top, lw - 12, g.startup_row.bottom)),
-            p.s(8),
+            rect(12, g.startup_row.top, lw - 12, g.startup_row.bottom),
+            8,
             SURFACE,
             SURFACE,
         );
     }
-    let row = p.r(g.startup_row);
+    let row = g.startup_row;
     p.text(
         "Arrancar con Windows",
-        rect(row.left, row.top, row.right - p.s(50), row.bottom),
+        rect(row.left, row.top, row.right - 50, row.bottom),
         TEXT,
         13,
         false,
-        DT_LEFT | DT_VCENTER,
+        T_LEFT,
     );
     let toggle = g.startup_toggle;
     let track = if st.settings.startup_on {
@@ -796,42 +1104,271 @@ unsafe fn draw_settings(p: &Painter, st: &State, w: i32, h: i32) {
     } else {
         BORDER
     };
-    p.round(p.r(toggle), p.s(10), track, track);
+    p.round(toggle, 10, track, track);
     let cy = (toggle.top + toggle.bottom) / 2;
     let cx = if st.settings.startup_on {
         toggle.right - 10
     } else {
         toggle.left + 10
     };
-    p.circle(p.s(cx), p.s(cy), p.s(7), Some(TEXT), TEXT);
+    p.circle(cx, cy, 7, Some(TEXT), TEXT);
     if let Some(msg) = st.settings.startup_message {
-        p.text(
-            msg,
-            p.r(g.startup_msg),
-            ACCENT,
-            12,
-            false,
-            DT_LEFT | DT_VCENTER,
-        );
+        p.text(msg, g.startup_msg, ACCENT, 12, false, T_LEFT);
     }
 }
 
-unsafe fn draw(p: &Painter, st: &State, w: i32, h: i32) {
-    p.fill(rect(0, 0, w, h), BG);
-    let pad = p.s(18);
+unsafe fn draw_empty_state(p: &Painter, lw: i32, lh: i32, title: &str, subtitle: &str) {
+    let base_y = (HEADER_H + lh) / 2;
+    p.text(
+        "✓",
+        rect(0, base_y - 84, lw, base_y - 42),
+        ACCENT,
+        34,
+        true,
+        T_CENTER,
+    );
+    p.text(
+        title,
+        rect(0, base_y - 30, lw, base_y - 6),
+        TEXT,
+        14,
+        true,
+        T_CENTER,
+    );
+    p.text(
+        subtitle,
+        rect(0, base_y - 2, lw, base_y + 20),
+        MUTED,
+        12,
+        false,
+        T_CENTER,
+    );
+}
+
+unsafe fn draw_banner(p: &Painter, lw: i32, banner: Banner, hover: Option<Control>) {
+    let g = banner_geom(lw, banner);
+    p.round(g.rect, 8, SURFACE, BORDER);
+    let mut text_right = g.rect.right - 10;
+    if let Some(r) = g.settings {
+        p.text(
+            "Ajustes",
+            r,
+            if hover == Some(Control::BannerSettings) {
+                ACCENT_HOVER
+            } else {
+                ACCENT
+            },
+            11,
+            true,
+            T_RIGHT,
+        );
+        text_right = text_right.min(r.left - 8);
+    }
+    if let Some(r) = g.retry {
+        p.text(
+            "Reintentar",
+            r,
+            if hover == Some(Control::BannerRetry) {
+                ACCENT_HOVER
+            } else {
+                ACCENT
+            },
+            11,
+            true,
+            T_RIGHT,
+        );
+        text_right = text_right.min(r.left - 8);
+    }
+    p.text(
+        banner.text,
+        rect(g.rect.left + 10, g.rect.top, text_right, g.rect.bottom),
+        TEXT,
+        11,
+        false,
+        T_LEFT | T_ELLIPSIS,
+    );
+}
+
+unsafe fn draw_calendar(p: &Painter, st: &State, lw: i32, top: i32) -> i32 {
+    let g = cal_geom(lw, st.today, top);
+    let title = format!(
+        "{} {}",
+        MONTHS_CAP[(st.today.month - 1) as usize],
+        st.today.year
+    );
+    p.text(
+        &title,
+        rect(PAD, g.month_y, lw - PAD, g.month_y + 22),
+        TEXT,
+        13,
+        true,
+        T_CENTER,
+    );
+    for (i, d) in ["L", "M", "X", "J", "V", "S", "D"].iter().enumerate() {
+        let x = PAD + g.cell_w * i as i32;
+        p.text(
+            d,
+            rect(x, g.dow_y, x + g.cell_w, g.dow_y + 18),
+            MUTED,
+            11,
+            true,
+            T_CENTER,
+        );
+    }
+    let dots = calendar_dots(&st.tasks, st.today.year, st.today.month);
+    for day in 1..=g.days {
+        let idx = g.lead + day - 1;
+        let x = PAD + g.cell_w * (idx % 7);
+        let row_top = g.grid_top + g.row_h * (idx / 7);
+        let cx = x + g.cell_w / 2;
+        let cy = row_top + 14;
+        let date = Date::new(st.today.year, st.today.month, day as u32);
+        if date == st.today {
+            p.circle(cx, cy, 12, Some(ACCENT), ACCENT);
+            p.text(
+                &day.to_string(),
+                rect(x, cy - 10, x + g.cell_w, cy + 10),
+                BG,
+                12,
+                true,
+                T_CENTER,
+            );
+        } else {
+            if st.selected_day == Some(date) {
+                p.circle(cx, cy, 12, None, ACCENT);
+            }
+            p.text(
+                &day.to_string(),
+                rect(x, cy - 10, x + g.cell_w, cy + 10),
+                TEXT,
+                12,
+                false,
+                T_CENTER,
+            );
+        }
+        if dots.contains(&(day as u32)) && date != st.today {
+            p.circle(cx, cy + 16, 2, Some(ACCENT), ACCENT);
+        }
+    }
+    g.bottom
+}
+
+unsafe fn draw_row(
+    p: &Painter,
+    lw: i32,
+    row: &Row<'_>,
+    y: i32,
+    hovered: bool,
+    pending_complete: &HashSet<String>,
+    pending_postpone: &HashSet<String>,
+) {
+    match row {
+        Row::Header(label) => {
+            p.round(rect(PAD, y + 7, PAD + 3, y + 21), 1, ACCENT, ACCENT);
+            p.text(
+                label,
+                rect(PAD + 10, y, lw - PAD, y + GROUP_H),
+                TEXT,
+                11,
+                true,
+                T_LEFT,
+            );
+        }
+        Row::Hint(label) => {
+            p.text(
+                label,
+                rect(PAD + 10, y, lw - PAD, y + GROUP_H),
+                MUTED,
+                11,
+                false,
+                T_LEFT,
+            );
+        }
+        Row::Task(task, when) => {
+            let h = if when.is_some() { ROW_H_WHEN } else { ROW_H };
+            let top = y;
+            let bottom = y + h;
+            if hovered {
+                p.round(
+                    rect(PAD - 6, top + 2, lw - PAD + 6, bottom - 2),
+                    10,
+                    SURFACE,
+                    SURFACE,
+                );
+            }
+            let check_cx = PAD + 9;
+            let check_cy = top + h / 2;
+            let pending =
+                pending_complete.contains(&task.id) || pending_postpone.contains(&task.id);
+            if pending {
+                let cx = PAD + 9;
+                let cy = top + h / 2;
+                p.circle(cx, cy, 8, Some(MUTED), ACCENT);
+            } else {
+                p.circle(check_cx, check_cy, 8, None, MUTED);
+            }
+            let title_cy = if when.is_some() {
+                top + 17
+            } else {
+                top + h / 2
+            };
+            let mut text_right = lw - PAD - 6;
+            if task.priority.shows_dot() && !hovered {
+                p.circle(lw - PAD - 6, title_cy, 4, Some(ACCENT), ACCENT);
+                text_right = lw - PAD - 18;
+            }
+            if hovered {
+                p.line(lw - PAD - 64, top + 9, lw - PAD - 64, bottom - 9, BORDER, 1);
+                let post_cx = lw - PAD - 48;
+                let open_cx = lw - PAD - 22;
+                p.circle(post_cx, title_cy, 7, None, MUTED);
+                p.line(post_cx, title_cy, post_cx, title_cy - 4, MUTED, 1);
+                p.line(post_cx, title_cy, post_cx + 3, title_cy, MUTED, 1);
+                let ax = open_cx;
+                p.line(ax - 4, title_cy + 4, ax + 4, title_cy - 4, MUTED, 1);
+                p.line(ax, title_cy - 4, ax + 4, title_cy - 4, MUTED, 1);
+                p.line(ax + 4, title_cy - 4, ax + 4, title_cy, MUTED, 1);
+                if task.priority.shows_dot() {
+                    p.circle(lw - PAD - 78, title_cy, 4, Some(ACCENT), ACCENT);
+                }
+                text_right = lw - PAD - 68;
+            }
+            let title_rect = if when.is_some() {
+                rect(PAD + 26, top + 5, text_right, top + 27)
+            } else {
+                rect(PAD + 26, top, text_right, bottom)
+            };
+            p.text(
+                &task.title,
+                title_rect,
+                TEXT,
+                13,
+                false,
+                T_LEFT | T_ELLIPSIS,
+            );
+            if let Some(when) = when {
+                p.text(
+                    when,
+                    rect(PAD + 26, top + 25, text_right, top + 41),
+                    MUTED,
+                    11,
+                    false,
+                    T_LEFT | T_ELLIPSIS,
+                );
+            }
+        }
+    }
+}
+
+unsafe fn draw(p: &Painter, st: &State, lw: i32, lh: i32) {
+    p.fill(rect(0, 0, lw, lh), BG);
     if st.settings_open {
-        draw_settings(p, st, w, h);
+        draw_settings(p, st, lw, lh);
+        p.stroke_round(rect(0, 0, lw, lh), 16, BORDER);
         return;
     }
-    // Header: title, date, settings icon, tabs.
-    p.text(
-        "Blink",
-        rect(pad, p.s(14), w - pad, p.s(40)),
-        TEXT,
-        19,
-        true,
-        DT_LEFT,
-    );
+    // Header: title, date, last sync, refresh and settings controls.
+    p.text("Blink", rect(PAD, 10, 90, 34), TEXT, 19, true, T_LEFT);
     let date = format!(
         "{} {} de {}",
         DAYS[st.today.weekday_mon0() as usize],
@@ -840,250 +1377,308 @@ unsafe fn draw(p: &Painter, st: &State, w: i32, h: i32) {
     );
     p.text(
         &date,
-        rect(pad, p.s(16), w - pad - p.s(30), p.s(40)),
+        rect(90, 10, lw - 64, 33),
+        TEXT,
+        13,
+        true,
+        T_RIGHT | T_ELLIPSIS,
+    );
+    let sync_text = format_sync_age(st.last_sync, st.today, st.syncing);
+    p.text(
+        &sync_text,
+        rect(90, 30, lw - 64, 46),
         MUTED,
-        12,
+        10,
         false,
-        DT_RIGHT,
+        T_RIGHT | T_ELLIPSIS,
+    );
+    let refresh_color = if st.hover_control == Some(Control::Refresh) {
+        TEXT
+    } else if st.syncing {
+        ACCENT
+    } else {
+        MUTED
+    };
+    p.text(
+        "⟳",
+        rect(lw - 62, 8, lw - 34, 36),
+        refresh_color,
+        17,
+        false,
+        T_CENTER,
     );
     let gear_color = if st.hover_control == Some(Control::Gear) {
         TEXT
     } else {
         MUTED
     };
-    let gx = w - pad - p.s(10);
-    let gy = p.s(27);
+    let gx = lw - PAD - 10;
+    let gy = 22;
     for (i, off) in [-5, 0, 5].iter().enumerate() {
-        let line_y = gy + p.s(*off);
-        p.line(gx - p.s(7), line_y, gx + p.s(7), line_y, gear_color, 1);
-        let knob_x = gx + p.s([-2, 3, -1][i]);
-        p.circle(knob_x, line_y, p.s(2), Some(gear_color), gear_color);
+        let line_y = gy + off;
+        p.line(gx - 7, line_y, gx + 7, line_y, gear_color, 1);
+        let knob_x = gx + [-2, 3, -1][i];
+        p.circle(knob_x, line_y, 2, Some(gear_color), gear_color);
     }
     let tabs = [
         (Tab::Today, "Hoy"),
         (Tab::Upcoming, "Próximo"),
         (Tab::Calendar, "Calendario"),
     ];
-    let tab_w = (w - pad * 2) / 3;
+    let tab_w = (lw - PAD * 2) / 3;
     for (i, (tab, label)) in tabs.iter().enumerate() {
-        let x = pad + tab_w * i as i32;
+        let x = PAD + tab_w * i as i32;
         let active = st.tab == *tab;
         p.text(
             label,
-            rect(x, p.s(52), x + tab_w, p.s(78)),
+            rect(x, 52, x + tab_w, 78),
             if active { ACCENT } else { MUTED },
             13,
             active,
-            DT_CENTER,
+            T_CENTER,
         );
         if active {
-            p.fill(
-                rect(x + tab_w / 4, p.s(80), x + tab_w * 3 / 4, p.s(82)),
+            p.round(
+                rect(x + tab_w / 4, 80, x + tab_w * 3 / 4, 82),
+                1,
+                ACCENT,
                 ACCENT,
             );
         }
     }
-    p.line(pad, p.s(88), w - pad, p.s(88), BORDER, 1);
+    p.line(PAD, 88, lw - PAD, 88, BORDER, 1);
 
-    let mut y = p.s(HEADER_H) - st.scroll;
-    if st.tab == Tab::Calendar {
-        y = draw_calendar(p, st, w, y);
+    if let Some(banner) = st.error {
+        draw_banner(p, lw, banner, st.hover_control);
     }
-    let rows = rows_for(st);
-    let mut task_index = 0usize;
-    for row in &rows {
-        match row {
-            Row::Header(label, overdue) => {
-                if *overdue {
-                    p.fill(rect(pad, y + p.s(8), pad + p.s(3), y + p.s(22)), ACCENT);
-                    p.text(
-                        label,
-                        rect(pad + p.s(10), y, w - pad, y + p.s(GROUP_H)),
-                        ACCENT,
-                        11,
-                        true,
-                        DT_LEFT | DT_VCENTER,
-                    );
-                } else {
-                    p.text(
-                        label,
-                        rect(pad, y, w - pad, y + p.s(GROUP_H)),
-                        MUTED,
-                        11,
-                        true,
-                        DT_LEFT | DT_VCENTER,
-                    );
-                }
-                y += p.s(GROUP_H);
-            }
-            Row::Task(task) => {
-                let top = y;
-                let bottom = y + p.s(ROW_H);
-                if st.hover_row == Some(task_index) {
-                    p.round(
-                        rect(
-                            pad - p.s(6),
-                            top + p.s(2),
-                            w - pad + p.s(6),
-                            bottom - p.s(2),
-                        ),
-                        p.s(8),
-                        SURFACE,
-                        SURFACE,
-                    );
-                }
-                let cy = (top + bottom) / 2;
-                p.circle(pad + p.s(9), cy, p.s(8), None, MUTED);
-                if task.priority.shows_dot() {
-                    p.circle(w - pad - p.s(6), cy, p.s(3), Some(ACCENT), ACCENT);
-                }
-                let mut right = w - pad - p.s(16);
-                if let Some(mins) = task.due_minutes {
-                    let time = format!("{:02}:{:02}", mins / 60, mins % 60);
-                    p.text(
-                        &time,
-                        rect(right - p.s(44), top, right, bottom),
-                        MUTED,
-                        12,
-                        false,
-                        DT_RIGHT | DT_VCENTER,
-                    );
-                    right -= p.s(50);
-                }
-                if st.hover_row == Some(task_index) {
-                    // Postpone (clock) and open-in-Todoist (arrow) glyphs, drawn only.
-                    let cx = right - p.s(14);
-                    p.circle(cx, cy, p.s(7), None, MUTED);
-                    p.line(cx, cy, cx, cy - p.s(4), MUTED, 1);
-                    p.line(cx, cy, cx + p.s(3), cy, MUTED, 1);
-                    let ax = right - p.s(38);
-                    p.line(ax - p.s(4), cy + p.s(4), ax + p.s(4), cy - p.s(4), MUTED, 1);
-                    p.line(ax, cy - p.s(4), ax + p.s(4), cy - p.s(4), MUTED, 1);
-                    p.line(ax + p.s(4), cy - p.s(4), ax + p.s(4), cy, MUTED, 1);
-                    right -= p.s(56);
-                }
-                p.text(
-                    &task.title,
-                    rect(pad + p.s(28), top, right, bottom),
-                    TEXT,
-                    13,
-                    false,
-                    DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
-                );
-                y = bottom;
+
+    if !st.connected {
+        let base_y = (HEADER_H + lh) / 2;
+        p.text(
+            "—",
+            rect(0, base_y - 84, lw, base_y - 40),
+            ACCENT,
+            32,
+            true,
+            T_CENTER,
+        );
+        p.text(
+            "Conecta tu cuenta",
+            rect(0, base_y - 34, lw, base_y - 10),
+            TEXT,
+            14,
+            true,
+            T_CENTER,
+        );
+        p.text(
+            "Añade tu token en Ajustes para ver tus tareas.",
+            rect(PAD, base_y - 6, lw - PAD, base_y + 16),
+            MUTED,
+            12,
+            false,
+            T_CENTER,
+        );
+        let btn = connect_button(lw, lh);
+        draw_button(
+            p,
+            btn,
+            "Abrir Ajustes",
+            true,
+            st.hover_control == Some(Control::Connect),
+        );
+        return;
+    }
+
+    let top = content_top(st);
+    let bottom = bottom_limit(st, lh);
+    let loading = st.tasks.is_empty() && st.last_sync.is_none();
+    if loading {
+        if st.error.is_some() {
+            draw_empty_state(
+                p,
+                lw,
+                lh,
+                "Sin datos todavía",
+                "Reintenta cuando haya conexión.",
+            );
+        } else {
+            p.text(
+                "⟳",
+                rect(0, (top + bottom) / 2 - 36, lw, (top + bottom) / 2 - 8),
+                MUTED,
+                22,
+                false,
+                T_CENTER,
+            );
+            p.text(
+                "Cargando tareas…",
+                rect(0, (top + bottom) / 2 - 2, lw, (top + bottom) / 2 + 22),
+                MUTED,
+                12,
+                false,
+                T_CENTER,
+            );
+        }
+    } else if st.tab == Tab::Today
+        && st
+            .tasks
+            .iter()
+            .all(|t| t.completed || t.due.is_none() || t.due > Some(st.today))
+    {
+        draw_empty_state(p, lw, lh, "Nada para hoy.", "Disfruta el parpadeo.");
+    } else if st.tab == Tab::Upcoming && upcoming_view(&st.tasks, st.today).is_empty() {
+        draw_empty_state(
+            p,
+            lw,
+            lh,
+            "Sin tareas próximas.",
+            "Todo despejado por delante.",
+        );
+    } else {
+        p.push_clip(rect(0, top, lw, bottom));
+        let mut y = top - st.scroll;
+        if st.tab == Tab::Calendar {
+            y = draw_calendar(p, st, lw, y);
+        }
+        let rows = rows_for(st);
+        let pending_complete = &st.pending_complete;
+        let pending_postpone = &st.pending_postpone;
+        let mut task_index = 0usize;
+        for row in &rows {
+            let hovered = matches!(row, Row::Task(..)) && st.hover_row == Some(task_index);
+            draw_row(p, lw, row, y, hovered, pending_complete, pending_postpone);
+            if matches!(row, Row::Task(..)) {
                 task_index += 1;
             }
+            y += row_height(row);
         }
+        p.pop_clip();
     }
-    // Quick-add (drawn only in F2).
-    let qy = h - p.s(QUICK_H);
-    p.fill(rect(0, qy, w, h), BG);
-    p.line(pad, qy, w - pad, qy, BORDER, 1);
-    p.round(
-        rect(pad, qy + p.s(10), w - pad, h - p.s(10)),
-        p.s(8),
-        SURFACE2,
-        BORDER,
-    );
+
+    // Quick-add input.
+    let qy = lh - QUICK_H;
+    p.fill(rect(0, qy, lw, lh), BG);
+    p.line(PAD, qy, lw - PAD, qy, BORDER, 1);
+    let qr = rect(PAD, qy + 9, lw - PAD, lh - 9);
+    let border = if st.quick_focus { ACCENT } else { BORDER };
+    p.round(qr, 10, SURFACE2, border);
     p.text(
-        "+  Añadir tarea…",
-        rect(pad + p.s(12), qy + p.s(10), w - pad, h - p.s(10)),
+        "+",
+        rect(qr.left + 10, qr.top, qr.left + 28, qr.bottom),
+        if st.quick_focus { ACCENT } else { MUTED },
+        17,
+        true,
+        T_CENTER,
+    );
+    let qtext = rect(qr.left + 32, qr.top, qr.right - 10, qr.bottom);
+    if st.quick_input.is_empty() {
+        p.text("Añadir una tarea…", qtext, MUTED, 13, false, T_LEFT);
+    } else {
+        p.text(&st.quick_input, qtext, TEXT, 13, false, T_LEFT | T_ELLIPSIS);
+    }
+    if st.quick_focus {
+        let w = p.text_width(&st.quick_input, 13, false);
+        let caret_x = (qtext.left as f32 + w + 1.0).min(qtext.right as f32 - 2.0) as i32;
+        let cy = (qr.top + qr.bottom) / 2;
+        p.line(caret_x, cy - 9, caret_x, cy + 9, ACCENT, 1);
+    }
+    p.text(
+        "↵",
+        rect(qr.right - 34, qr.top, qr.right - 10, qr.bottom),
         MUTED,
         13,
         false,
-        DT_LEFT | DT_VCENTER,
+        T_CENTER,
     );
-}
-
-unsafe fn draw_calendar(p: &Painter, st: &State, w: i32, mut y: i32) -> i32 {
-    let pad = p.s(18);
-    let (year, month) = (st.today.year, st.today.month);
-    let first = Date::new(year, month, 1);
-    let lead = first.weekday_mon0() as i32;
-    let days_in_month = Date::new(
-        year + (month == 12) as i32,
-        if month == 12 { 1 } else { month + 1 },
-        1,
-    )
-    .add_days(-1)
-    .day as i32;
-    let dots = calendar_dots(&st.tasks, year, month);
-    let cell = (w - pad * 2) / 7;
-    for (i, d) in ["L", "M", "X", "J", "V", "S", "D"].iter().enumerate() {
-        let x = pad + cell * i as i32;
-        p.text(
-            d,
-            rect(x, y, x + cell, y + p.s(22)),
-            MUTED,
-            11,
-            true,
-            DT_CENTER | DT_VCENTER,
-        );
-    }
-    y += p.s(24);
-    for day in 1..=days_in_month {
-        let idx = lead + day - 1;
-        let x = pad + cell * (idx % 7);
-        let cy = y + p.s(20) * (idx / 7) + p.s(10);
-        let cx = x + cell / 2;
-        let date = Date::new(year, month, day as u32);
-        if date == st.today {
-            p.circle(cx, cy, p.s(13), Some(ACCENT), ACCENT);
-            p.text(
-                &day.to_string(),
-                rect(x, cy - p.s(10), x + cell, cy + p.s(10)),
-                rgb(0x19, 0x1B, 0x20),
-                12,
-                true,
-                DT_CENTER | DT_VCENTER,
-            );
-        } else {
-            if st.selected_day == Some(date) {
-                p.circle(cx, cy, p.s(13), None, ACCENT);
-            }
-            p.text(
-                &day.to_string(),
-                rect(x, cy - p.s(10), x + cell, cy + p.s(10)),
-                TEXT,
-                12,
-                false,
-                DT_CENTER | DT_VCENTER,
-            );
-        }
-        if dots.contains(&(day as u32)) && date != st.today {
-            p.circle(cx, cy + p.s(11), p.s(2), Some(ACCENT), ACCENT);
-        }
-    }
-    let weeks = (lead + days_in_month + 6) / 7;
-    y + p.s(20) * weeks + p.s(14)
 }
 
 pub unsafe fn paint(hwnd: HWND) {
     let mut ps = PAINTSTRUCT::default();
     let hdc = BeginPaint(hwnd, &mut ps);
+    render(hwnd, hdc);
+    let _ = EndPaint(hwnd, &ps);
+}
+
+unsafe fn render(hwnd: HWND, hdc: HDC) {
     let mut client = RECT::default();
     let _ = GetClientRect(hwnd, &mut client);
     let (w, h) = (client.right, client.bottom);
-    let mem = CreateCompatibleDC(Some(hdc));
-    let bmp = CreateCompatibleBitmap(hdc, w, h);
-    let old = SelectObject(mem, bmp.into());
-    let dpi = GetDpiForWindow(hwnd);
-    let p = Painter {
-        dc: mem,
-        scale: dpi as f32 / 96.0,
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let dpi = GetDpiForWindow(hwnd).max(96);
+    let target_and_factory = RENDERER.with(|r| {
+        let mut r = r.borrow_mut();
+        r.ensure();
+        match (&r.target, &r.dwrite) {
+            (Some(t), Some(d)) => Some((t.clone(), d.clone())),
+            _ => None,
+        }
+    });
+    let Some((target, dwrite)) = target_and_factory else {
+        return;
     };
-    with_state(|st| draw(&p, st, w, h));
-    let _ = BitBlt(hdc, 0, 0, w, h, Some(mem), 0, 0, SRCCOPY);
-    SelectObject(mem, old);
-    let _ = DeleteObject(bmp.into());
-    let _ = DeleteDC(mem);
-    let _ = EndPaint(hwnd, &ps);
+    let bind_rect = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    if target.BindDC(hdc, &bind_rect).is_err() {
+        return;
+    }
+    let scale = dpi as f32 / 96.0;
+    let lw = (w as f32 / scale).round() as i32;
+    let lh = (h as f32 / scale).round() as i32;
+    let painter = Painter {
+        rt: &target,
+        dwrite: &dwrite,
+        scale,
+    };
+    target.BeginDraw();
+    target.Clear(Some(&Painter::color(BG)));
+    with_state(|st| draw(&painter, st, lw, lh));
+    let result = target.EndDraw(None, None);
+    if result.is_err() {
+        RENDERER.with(|r| {
+            r.borrow_mut().target = None;
+        });
+        let _ = InvalidateRect(Some(hwnd), None, false);
+    }
 }
 
 fn invalidate(hwnd: HWND) {
     unsafe {
         let _ = InvalidateRect(Some(hwnd), None, false);
     }
+}
+
+/// Called when the panel hides: drop keyboard focus/capture state so the
+/// next open starts clean. Rendering resources are released separately.
+pub fn on_hide() {
+    with_state(|st| {
+        st.quick_focus = false;
+        st.hover_row = None;
+        st.hover_control = None;
+        if st.settings_open {
+            st.settings.token_focus = false;
+            st.settings.token_input.clear();
+            st.settings.token_editing = false;
+            st.settings.hotkey_capture = false;
+        }
+    });
+}
+
+fn persist_cache(st: &State) {
+    let _ = cache::save(&CacheData {
+        sync_token: st.sync_token.clone().unwrap_or_default(),
+        tasks: st.tasks.clone(),
+        last_sync: st.last_sync,
+    });
+}
+
+pub fn refresh_now(hwnd: HWND) {
+    trigger_sync(hwnd);
 }
 
 pub fn on_mouse_leave(hwnd: HWND) {
@@ -1108,19 +1703,17 @@ unsafe fn track_leave(hwnd: HWND) {
     let _ = TrackMouseEvent(&mut tme);
 }
 
-/// Hit-testing mirrors draw(): returns true if the state changed.
 pub fn on_mouse_move(hwnd: HWND, x: i32, y: i32) {
     unsafe { track_leave(hwnd) };
-    let dpi = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0;
-    let s = |v: i32| (v as f32 * dpi).round() as i32;
     let mut client = RECT::default();
     unsafe {
         let _ = GetClientRect(hwnd, &mut client);
     }
-    let w = client.right;
-    let lx = (x as f32 / dpi).round() as i32;
-    let ly = (y as f32 / dpi).round() as i32;
-    let lw = (w as f32 / dpi).round() as i32;
+    let dpi_val = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0;
+    let lw = (client.right as f32 / dpi_val).round() as i32;
+    let lh = (client.bottom as f32 / dpi_val).round() as i32;
+    let lx = (x as f32 / dpi_val).round() as i32;
+    let ly = (y as f32 / dpi_val).round() as i32;
     let changed = with_state(|st| {
         if st.settings_open {
             let g = settings_geom(lw, &st.settings);
@@ -1130,27 +1723,47 @@ pub fn on_mouse_move(hwnd: HWND, x: i32, y: i32) {
             st.hover_row = None;
             return changed;
         }
-        let control = if x >= w - s(18) - s(26) && x <= w - s(18) && y >= s(10) && y <= s(44) {
-            Some(Control::Gear)
-        } else {
-            None
-        };
-        let mut yy = s(HEADER_H) - st.scroll;
-        if st.tab == Tab::Calendar {
-            yy += s(24 + 20 * 6 + 14);
+        let mut control = None;
+        if point_in(rect(lw - PAD - 30, 8, lw - PAD, 40), lx, ly) {
+            control = Some(Control::Gear);
+        } else if point_in(rect(lw - 66, 8, lw - 30, 40), lx, ly) {
+            control = Some(Control::Refresh);
+        } else if let Some(banner) = st.error {
+            let bg = banner_geom(lw, banner);
+            if bg.retry.is_some_and(|r| point_in(r, lx, ly)) {
+                control = Some(Control::BannerRetry);
+            } else if bg.settings.is_some_and(|r| point_in(r, lx, ly)) {
+                control = Some(Control::BannerSettings);
+            }
         }
-        let mut idx = 0usize;
+        if control.is_none() && !st.connected {
+            if point_in(connect_button(lw, lh), lx, ly) {
+                control = Some(Control::Connect);
+            }
+            let changed = st.hover_row.is_some() || st.hover_control != control;
+            st.hover_control = control;
+            st.hover_row = None;
+            return changed;
+        }
+        let top = content_top(st);
+        let bottom = bottom_limit(st, lh);
         let mut hover = None;
-        for row in rows_for(st) {
-            match row {
-                Row::Header(..) => yy += s(GROUP_H),
-                Row::Task(_) => {
-                    if y >= yy && y < yy + s(ROW_H) {
-                        hover = Some(idx);
-                    }
-                    yy += s(ROW_H);
+        if lx >= 0 && lx < lw && ly >= top && ly < bottom {
+            let mut yy = top - st.scroll;
+            if st.tab == Tab::Calendar {
+                let g = cal_geom(lw, st.today, yy);
+                yy = g.bottom;
+            }
+            let mut idx = 0usize;
+            for row in rows_for(st) {
+                let h = row_height(&row);
+                if ly >= yy && ly < yy + h && matches!(row, Row::Task(..)) {
+                    hover = Some(idx);
+                }
+                if matches!(row, Row::Task(..)) {
                     idx += 1;
                 }
+                yy += h;
             }
         }
         let changed = st.hover_row != hover || st.hover_control != control;
@@ -1163,18 +1776,85 @@ pub fn on_mouse_move(hwnd: HWND, x: i32, y: i32) {
     }
 }
 
+fn set_banner_for_error(st: &mut State, err: ApiError) {
+    st.error = Some(Banner {
+        text: err.message(),
+        settings: matches!(err, ApiError::Unauthorized),
+        retry: true,
+    });
+}
+
+fn trigger_sync(hwnd: HWND) {
+    let request = with_state(|st| {
+        if !st.connected {
+            return None;
+        }
+        if sync::sync_in_progress() {
+            st.pending_sync = true;
+            st.syncing = true;
+            return None;
+        }
+        st.syncing = true;
+        Some((st.generation, st.sync_token.clone(), st.tasks.clone()))
+    });
+    if let Some((generation, token, tasks)) = request {
+        if !sync::spawn_sync(hwnd, generation, token, tasks) {
+            with_state(|st| {
+                st.pending_sync = true;
+                st.syncing = true;
+            });
+        }
+    }
+    invalidate(hwnd);
+}
+
+fn complete_task(hwnd: HWND, task: Task) {
+    let spawn = with_state(|st| {
+        if st.pending_complete.contains(&task.id) || st.pending_postpone.contains(&task.id) {
+            return None;
+        }
+        st.pending_complete.insert(task.id.clone());
+        Some((st.generation, task.id, task.recurring))
+    });
+    if let Some((generation, id, recurring)) = spawn {
+        sync::spawn_complete(hwnd, generation, id, recurring);
+    }
+    invalidate(hwnd);
+}
+
+fn postpone_task(hwnd: HWND, task: Task) {
+    let spawn = with_state(|st| {
+        if st.pending_complete.contains(&task.id) || st.pending_postpone.contains(&task.id) {
+            return None;
+        }
+        let new_date = st.today.add_days(1);
+        st.pending_postpone.insert(task.id.clone());
+        Some((st.generation, task.id, new_date, task.due_minutes))
+    });
+    if let Some((generation, id, new_date, minutes)) = spawn {
+        sync::spawn_postpone(hwnd, generation, id, new_date, minutes);
+    }
+    invalidate(hwnd);
+}
+
+fn open_task_in_todoist(task: &Task) {
+    let url = format!("https://app.todoist.com/app/task/{}", task.id);
+    util::open_url(&url);
+}
+
 pub fn on_click(hwnd: HWND, x: i32, y: i32) {
-    let dpi = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0;
-    let s = |v: i32| (v as f32 * dpi).round() as i32;
     let mut client = RECT::default();
     unsafe {
         let _ = GetClientRect(hwnd, &mut client);
     }
-    let w = client.right;
-    let lx = (x as f32 / dpi).round() as i32;
-    let ly = (y as f32 / dpi).round() as i32;
-    let lw = (w as f32 / dpi).round() as i32;
+    let dpi_val = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0;
+    let lw = (client.right as f32 / dpi_val).round() as i32;
+    let lh = (client.bottom as f32 / dpi_val).round() as i32;
+    let lx = (x as f32 / dpi_val).round() as i32;
+    let ly = (y as f32 / dpi_val).round() as i32;
     let mut start_capture = false;
+    let mut sync_now = false;
+    let mut open_settings_flag = false;
     with_state(|st| {
         if st.settings_open {
             let g = settings_geom(lw, &st.settings);
@@ -1205,6 +1885,19 @@ pub fn on_click(hwnd: HWND, x: i32, y: i32) {
                             st.settings.token_focus = false;
                             st.settings.token_input.clear();
                             st.settings.token_status = Some("Guardado");
+                            cache::clear();
+                            st.tasks.clear();
+                            st.sync_token = None;
+                            st.last_sync = None;
+                            st.error = None;
+                            st.connected = true;
+                            st.generation = st.generation.wrapping_add(1);
+                            st.pending_sync = false;
+                            st.syncing = false;
+                            st.quick_pending = false;
+                            st.pending_complete.clear();
+                            st.pending_postpone.clear();
+                            sync_now = true;
                         } else {
                             st.settings.token_status = Some("No se pudo guardar");
                         }
@@ -1226,6 +1919,18 @@ pub fn on_click(hwnd: HWND, x: i32, y: i32) {
                         st.settings.token_editing = false;
                         st.settings.token_focus = false;
                         st.settings.token_status = Some("Token borrado");
+                        cache::clear();
+                        st.tasks.clear();
+                        st.sync_token = None;
+                        st.last_sync = None;
+                        st.error = None;
+                        st.connected = false;
+                        st.syncing = false;
+                        st.pending_sync = false;
+                        st.quick_pending = false;
+                        st.pending_complete.clear();
+                        st.pending_postpone.clear();
+                        st.generation = st.generation.wrapping_add(1);
                     }
                 }
                 Some(Control::Cancel) => {
@@ -1258,81 +1963,291 @@ pub fn on_click(hwnd: HWND, x: i32, y: i32) {
             }
             return;
         }
-        if x >= w - s(18) - s(26) && x <= w - s(18) && y >= s(10) && y <= s(44) {
+        st.quick_focus = false;
+        if point_in(rect(lw - PAD - 30, 8, lw - PAD, 40), lx, ly) {
             refresh_settings(st);
             return;
         }
-        // Tabs.
-        if y >= s(48) && y <= s(84) {
-            let pad = s(18);
-            let tab_w = (w - pad * 2) / 3;
-            let i = ((x - pad) / tab_w.max(1)).clamp(0, 2);
+        if point_in(rect(lw - 66, 8, lw - 30, 40), lx, ly) {
+            sync_now = true;
+            return;
+        }
+        if (48..=84).contains(&ly) && lx >= PAD && lx < lw - PAD {
+            let tab_w = (lw - PAD * 2) / 3;
+            let i = ((lx - PAD) / tab_w.max(1)).clamp(0, 2);
             st.tab = [Tab::Today, Tab::Upcoming, Tab::Calendar][i as usize];
             st.scroll = 0;
             st.hover_row = None;
             return;
         }
-        // Calendar day.
+        if let Some(banner) = st.error {
+            let bg = banner_geom(lw, banner);
+            if bg.retry.is_some_and(|r| point_in(r, lx, ly)) {
+                sync_now = true;
+                return;
+            }
+            if bg.settings.is_some_and(|r| point_in(r, lx, ly)) {
+                open_settings_flag = true;
+                return;
+            }
+        }
+        if !st.connected {
+            if point_in(connect_button(lw, lh), lx, ly) {
+                open_settings_flag = true;
+            }
+            return;
+        }
+        // Quick-add input.
+        let qr = rect(PAD, lh - QUICK_H + 9, lw - PAD, lh - 9);
+        if point_in(qr, lx, ly) {
+            st.quick_focus = true;
+            return;
+        }
+        let top = content_top(st);
+        let bottom = bottom_limit(st, lh);
+        if ly < top || ly >= bottom {
+            return;
+        }
+        let mut yy = top - st.scroll;
         if st.tab == Tab::Calendar {
-            let pad = s(18);
-            let cell = (w - pad * 2) / 7;
-            let grid_top = s(HEADER_H) + s(24) - st.scroll;
-            let col = (x - pad) / cell.max(1);
-            let row = (y - grid_top) / s(20).max(1);
-            if (0..7).contains(&col) && row >= 0 {
-                let first = Date::new(st.today.year, st.today.month, 1);
-                let day = row * 7 + col - first.weekday_mon0() as i32 + 1;
-                if (1..=31).contains(&day) {
+            let g = cal_geom(lw, st.today, yy);
+            if lx >= PAD && lx < lw - PAD && ly >= g.grid_top && ly < g.bottom - 10 {
+                let col = (lx - PAD) / g.cell_w.max(1);
+                let row = (ly - g.grid_top) / g.row_h.max(1);
+                let day = row * 7 + col - g.lead + 1;
+                if (1..=g.days).contains(&day) {
                     let date = Date::new(st.today.year, st.today.month, day as u32);
                     if date.month == st.today.month {
                         st.selected_day = Some(date);
                     }
                 }
+                return;
+            }
+            yy = g.bottom;
+        }
+        let rows = rows_for(st);
+        let mut idx = 0usize;
+        let mut action: Option<(Task, u8)> = None;
+        for row in &rows {
+            let h = row_height(row);
+            if ly >= yy && ly < yy + h {
+                if let Row::Task(task, _) = row {
+                    let pending = st.pending_complete.contains(&task.id)
+                        || st.pending_postpone.contains(&task.id);
+                    if pending {
+                        // Wait for the API to confirm before touching the row.
+                    } else if (PAD - 6..=PAD + 26).contains(&lx) {
+                        action = Some(((*task).clone(), 0));
+                    } else if st.hover_row == Some(idx) {
+                        let title_cy = if matches!(row, Row::Task(_, Some(_))) {
+                            yy + 17
+                        } else {
+                            yy + h / 2
+                        };
+                        let post = rect(lw - PAD - 62, title_cy - 12, lw - PAD - 35, title_cy + 12);
+                        let open = rect(lw - PAD - 35, title_cy - 12, lw - PAD - 8, title_cy + 12);
+                        if point_in(post, lx, ly) {
+                            action = Some(((*task).clone(), 1));
+                        } else if point_in(open, lx, ly) {
+                            action = Some(((*task).clone(), 2));
+                        }
+                    }
+                }
+                break;
+            }
+            if matches!(row, Row::Task(..)) {
+                idx += 1;
+            }
+            yy += h;
+        }
+        if let Some((task, kind)) = action {
+            match kind {
+                0 => complete_task(hwnd, task),
+                1 => postpone_task(hwnd, task),
+                _ => open_task_in_todoist(&task),
             }
         }
     });
+    if open_settings_flag {
+        with_state(refresh_settings);
+    }
+    if sync_now {
+        trigger_sync(hwnd);
+    }
     if start_capture {
         prime_key_states();
         unsafe {
             SetTimer(Some(hwnd), TIMER_HOTKEY_CAPTURE, 25, None);
         }
     }
+    let _ = lh;
     invalidate(hwnd);
 }
 
-fn settings_control(g: &SettingsGeom, lx: i32, ly: i32) -> Option<Control> {
-    let a = &g.account;
-    if point_in(g.back, lx, ly) {
-        Some(Control::Back)
-    } else if a.field.is_some_and(|r| point_in(r, lx, ly)) {
-        Some(Control::TokenField)
-    } else if a.save.is_some_and(|r| point_in(r, lx, ly)) {
-        Some(Control::Save)
-    } else if a.replace.is_some_and(|r| point_in(r, lx, ly)) {
-        Some(Control::Replace)
-    } else if a.delete.is_some_and(|r| point_in(r, lx, ly)) {
-        Some(Control::Delete)
-    } else if a.cancel.is_some_and(|r| point_in(r, lx, ly)) {
-        Some(Control::Cancel)
-    } else if point_in(a.link, lx, ly) {
-        Some(Control::Link)
-    } else if point_in(g.hotkey_field, lx, ly) {
-        Some(Control::HotkeyField)
-    } else if point_in(g.startup_row, lx, ly) {
-        Some(Control::Startup)
-    } else {
-        None
+pub fn on_sync_event(hwnd: HWND) {
+    let mut need_sync = false;
+    let changed = with_state(|st| {
+        let mut changed = false;
+        for event in sync::take_events() {
+            match event {
+                Event::Sync { generation, result } => {
+                    changed = true;
+                    if generation != st.generation {
+                        if st.pending_sync {
+                            st.syncing = true;
+                            need_sync = true;
+                        } else {
+                            st.syncing = false;
+                        }
+                        continue;
+                    }
+                    st.syncing = false;
+                    match result {
+                        Ok(data) => {
+                            st.tasks = data.tasks;
+                            st.sync_token = Some(data.sync_token);
+                            st.last_sync = Some(data.last_sync);
+                            st.error = None;
+                            persist_cache(st);
+                        }
+                        Err(err) => {
+                            set_banner_for_error(st, err);
+                        }
+                    }
+                    if st.pending_sync {
+                        st.pending_sync = false;
+                        need_sync = true;
+                    }
+                }
+                Event::Complete {
+                    generation,
+                    id,
+                    recurring,
+                    result,
+                } => {
+                    changed = true;
+                    if generation != st.generation {
+                        continue;
+                    }
+                    st.pending_complete.remove(&id);
+                    match result {
+                        Ok(()) => {
+                            if !recurring {
+                                st.tasks.retain(|t| t.id != id);
+                            }
+                            st.error = None;
+                            persist_cache(st);
+                            need_sync = true;
+                        }
+                        Err(err) => {
+                            set_banner_for_error(st, err);
+                        }
+                    }
+                    if st.pending_sync {
+                        st.pending_sync = false;
+                        need_sync = true;
+                    }
+                }
+                Event::Postpone {
+                    generation,
+                    id,
+                    new_date,
+                    minutes,
+                    result,
+                } => {
+                    changed = true;
+                    if generation != st.generation {
+                        continue;
+                    }
+                    st.pending_postpone.remove(&id);
+                    match result {
+                        Ok(()) => {
+                            if let Some(current) = st.tasks.iter_mut().find(|t| t.id == id) {
+                                current.due = Some(new_date);
+                                current.due_minutes = minutes;
+                            }
+                            st.error = None;
+                            persist_cache(st);
+                            need_sync = true;
+                        }
+                        Err(err) => {
+                            set_banner_for_error(st, err);
+                        }
+                    }
+                    if st.pending_sync {
+                        st.pending_sync = false;
+                        need_sync = true;
+                    }
+                }
+                Event::QuickAdd {
+                    generation,
+                    text,
+                    result,
+                } => {
+                    changed = true;
+                    if generation != st.generation {
+                        continue;
+                    }
+                    st.quick_pending = false;
+                    match result {
+                        Ok(()) => {
+                            if st.quick_input.trim() == text {
+                                st.quick_input.clear();
+                            }
+                            st.error = None;
+                            need_sync = true;
+                        }
+                        Err(err) => {
+                            set_banner_for_error(st, err);
+                        }
+                    }
+                    if st.pending_sync {
+                        st.pending_sync = false;
+                        need_sync = true;
+                    }
+                }
+            }
+        }
+        changed
+    });
+    if need_sync {
+        trigger_sync(hwnd);
+    }
+    if changed {
+        invalidate(hwnd);
     }
 }
 
+fn content_height(st: &State, lw: i32) -> i32 {
+    let rows: i32 = rows_for(st).iter().map(row_height).sum();
+    let calendar = if st.tab == Tab::Calendar {
+        cal_geom(lw, st.today, 0).bottom
+    } else {
+        0
+    };
+    calendar + rows
+}
+
 pub fn on_wheel(hwnd: HWND, delta: i32) {
+    let mut client = RECT::default();
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut client);
+    }
+    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0;
+    let lw = (client.right as f32 / dpi).round() as i32;
+    let lh = (client.bottom as f32 / dpi).round() as i32;
     with_state(|st| {
-        st.scroll = (st.scroll - delta / 2).max(0);
+        let view_h = (bottom_limit(st, lh) - content_top(st)).max(1);
+        let max = (content_height(st, lw) - view_h).max(0);
+        st.scroll = (st.scroll - delta / 2).clamp(0, max);
     });
     invalidate(hwnd);
 }
 
 pub const TIMER_HOTKEY_CAPTURE: usize = 1;
+pub const TIMER_PERIODIC_SYNC: usize = 2;
+/// Resident background refresh: conservative so request volume stays low.
+pub const PERIODIC_SYNC_MS: u32 = 5 * 60 * 1000;
 
 fn key_down(vk: u16) -> bool {
     (unsafe { GetKeyState(vk as i32) }) < 0
@@ -1404,6 +2319,40 @@ pub fn poll_hotkey_capture(hwnd: HWND) -> bool {
     false
 }
 
+fn submit_quick_add(hwnd: HWND) {
+    let payload = with_state(|st| {
+        let text = st.quick_input.trim().to_string();
+        if text.is_empty() || st.quick_pending {
+            return None;
+        }
+        st.quick_pending = true;
+        Some((st.generation, text))
+    });
+    if let Some((generation, text)) = payload {
+        sync::spawn_quick_add(hwnd, generation, text);
+    }
+    invalidate(hwnd);
+}
+
+fn paste_into(field: &mut String, text: &str, strip_whitespace: bool, max: usize) {
+    for ch in text.chars() {
+        if geometry_filter(ch, strip_whitespace) && field.len() < max {
+            field.push(ch);
+        }
+    }
+}
+
+fn geometry_filter(ch: char, strip_whitespace: bool) -> bool {
+    if ch.is_control() {
+        return false;
+    }
+    if strip_whitespace {
+        !ch.is_whitespace()
+    } else {
+        ch != '\r' && ch != '\n'
+    }
+}
+
 /// Keyboard handling before the default Esc-hides behaviour. Returns true
 /// if the key was consumed.
 pub fn on_keydown(hwnd: HWND, vk: u16) -> bool {
@@ -1415,28 +2364,53 @@ pub fn on_keydown(hwnd: HWND, vk: u16) -> bool {
         // Combos are detected by poll_hotkey_capture so swallowed ones count.
         return true;
     }
+    if vk == VK_ESCAPE.0 {
+        let had_focus = with_state(|st| {
+            let had = st.quick_focus
+                || (st.settings_open && (st.settings.token_focus || st.settings.hotkey_capture));
+            if !st.settings_open {
+                st.quick_focus = false;
+            } else {
+                st.settings.token_focus = false;
+                st.settings.hotkey_capture = false;
+            }
+            had
+        });
+        if had_focus {
+            invalidate(hwnd);
+            return true;
+        }
+    }
+    if vk == VK_RETURN.0 {
+        let submit = with_state(|st| !st.settings_open && st.connected && st.quick_focus);
+        if submit {
+            submit_quick_add(hwnd);
+            return true;
+        }
+    }
     let ctrl = key_down(VK_CONTROL.0);
     if !ctrl || vk != VK_V.0 {
         return false;
     }
     let mut handled = false;
     let changed = with_state(|st| {
-        if !st.settings_open || !st.settings.token_focus {
+        if st.settings_open && st.settings.token_focus {
+            handled = true;
+            if let Some(text) = unsafe { util::clipboard_text() } {
+                let start = st.settings.token_input.len();
+                paste_into(&mut st.settings.token_input, &text, true, 512);
+                return st.settings.token_input.len() != start;
+            }
             return false;
         }
-        handled = true;
-        if let Some(text) = unsafe { util::clipboard_text() } {
-            let mut changed = false;
-            for ch in text
-                .chars()
-                .filter(|c| !c.is_control() && !c.is_whitespace())
-            {
-                if st.settings.token_input.len() < 512 {
-                    st.settings.token_input.push(ch);
-                    changed = true;
-                }
+        if !st.settings_open && st.quick_focus && st.connected {
+            handled = true;
+            if let Some(text) = unsafe { util::clipboard_text() } {
+                let start = st.quick_input.len();
+                paste_into(&mut st.quick_input, &text, false, 512);
+                return st.quick_input.len() != start;
             }
-            return changed;
+            return false;
         }
         false
     });
@@ -1446,22 +2420,38 @@ pub fn on_keydown(hwnd: HWND, vk: u16) -> bool {
     handled
 }
 
-/// Character input for the custom-drawn token field.
+/// Character input for the custom-drawn token field and quick-add input.
 pub fn on_char(hwnd: HWND, ch: u32) {
     let changed = with_state(|st| {
-        if !st.settings_open || !st.settings.token_focus {
+        if st.settings_open {
+            if !st.settings.token_focus {
+                return false;
+            }
+            if ch == 8 {
+                return st.settings.token_input.pop().is_some();
+            }
+            let Some(c) = char::from_u32(ch) else {
+                return false;
+            };
+            if c.is_control() || c.is_whitespace() || st.settings.token_input.len() >= 512 {
+                return false;
+            }
+            st.settings.token_input.push(c);
+            return true;
+        }
+        if !st.quick_focus || !st.connected {
             return false;
         }
         if ch == 8 {
-            return st.settings.token_input.pop().is_some();
+            return st.quick_input.pop().is_some();
         }
         let Some(c) = char::from_u32(ch) else {
             return false;
         };
-        if c.is_control() || st.settings.token_input.len() >= 512 {
+        if c.is_control() || st.quick_input.len() >= 512 {
             return false;
         }
-        st.settings.token_input.push(c);
+        st.quick_input.push(c);
         true
     });
     if changed {
