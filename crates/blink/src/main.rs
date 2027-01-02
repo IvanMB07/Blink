@@ -44,8 +44,8 @@ fn main() {
 
 #[cfg(windows)]
 unsafe fn run() {
-    use std::panic;
     use std::fs;
+    use std::panic;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -88,8 +88,12 @@ unsafe fn run() {
     use windows::core::w;
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::CreateMutexW;
-    use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
-    use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, TranslateMessage, MB_ICONERROR, MB_ICONWARNING, MSG};
+    use windows::Win32::UI::HiDpi::{
+        SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, GetMessageW, TranslateMessage, MB_ICONERROR, MB_ICONWARNING, MSG,
+    };
 
     // Single instance. `Local\` = per logon session. An Err here is in
     // practice ACCESS_DENIED on a mutex made by an elevated instance, which
