@@ -96,7 +96,7 @@ fn classify_ureq_error(err: &ureq::Error) -> (ApiError, Option<u16>) {
     match err {
         ureq::Error::StatusCode(code) => (ApiError::Http(*code), Some(*code)),
         ureq::Error::Timeout(_) => (ApiError::Timeout, None),
-        ureq::Error::Tls(_) | ureq::Error::NativeTls(_) => (ApiError::Tls, None),
+        ureq::Error::Tls(_) => (ApiError::Tls, None),
         ureq::Error::Io(io_err) => {
             if matches!(io_err.kind(), std::io::ErrorKind::TimedOut) {
                 (ApiError::Timeout, None)
