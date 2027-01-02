@@ -11,8 +11,10 @@ desktop.
 It is a companion to Todoist, not a replacement for the official application.
 Todoist remains the source of truth for all task data.
 
-> **Status:** Planning and requirements definition. No application
-> implementation has started.
+> **Status:** Functional widget in daily use by the author (2027-01-02).
+> Resident core, Todoist sync, Today/Upcoming/calendar views and quick
+> actions are implemented and merged into `develop`. Remaining work is
+> Windows polish (F6) and release preparation (F7); see docs/ROADMAP.md.
 
 ## What it does
 
@@ -25,8 +27,10 @@ Todoist remains the source of truth for all task data.
 
 ## What it deliberately does not do
 
-No full application window, no calendar view, no project navigation, no task
-detail panel, no deletion, no multi-select and no drag-and-drop. Features are
+No full application window, no full calendar, no project navigation, no task
+editing, no deletion, no multi-select and no drag-and-drop. A mini monthly
+calendar with task dots is included; a small read-only task detail view
+(name and description) is planned for F6. Features are
 only added when real daily use proves they are missed, not in advance.
 
 ## Technology direction
@@ -34,8 +38,8 @@ only added when real daily use proves they are missed, not in advance.
 - Language: Rust.
 - Platform: Windows 10/11.
 - Data source: Todoist API v1, using incremental sync.
-- UI framework: to be selected in Phase 1 by a measured spike
-  (Slint vs native Windows UI).
+- UI: native Win32 via the `windows` crate, Direct2D/DirectWrite rendering
+  (DECISIONS.md D3). Dark theme only.
 
 ## Documentation
 

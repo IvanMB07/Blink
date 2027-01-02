@@ -55,7 +55,11 @@ closed here when it has been validated, not merely preferred.
 
 ## D5 — Synchronization strategy
 
-- **Status:** Direction decided; details in Phase F3.
+- **Status:** Decided and implemented in F3 (2027-01-02). HTTP via `ureq`
+  with rustls/webpki roots (native-tls/Schannel failed on the author's PC);
+  local JSON cache in `%APPDATA%\Blink\cache.json`, atomic write, no token
+  stored; errors classified (offline, TLS, timeout, invalid token, HTTP)
+  and logged to `blink.log` without task data.
 - Todoist API v1 incremental sync with a persisted `sync_token`; full sync
   only on first run or token invalidation. The legacy REST v2 and Sync v9
   APIs were shut down in February 2026 and must not be used.
@@ -112,3 +116,16 @@ closed here when it has been validated, not merely preferred.
 - The Todoist token is pasted in settings, with a link to where to get it,
   and stored in Windows secure credential storage; never in a plain-text
   config file.
+
+## D10 — Quick-add date behaviour
+
+- **Status:** Decided by Ivan, 2027-01-02; implementation pending in F6.
+- A task added from the panel is for **today** by default. That is the
+  point of the widget: capture something for today in one glance, the way
+  the phone widget is used. Day-to-day Todoist management happens with
+  Muse or ChatGPT, not in Blink.
+- If the text carries an explicit date («mañana», «lunes 10:00»), that
+  date wins.
+- The current substring heuristic (`quick_add_has_date`, e.g. matching
+  «mar» inside «llamar» or «marcar») is wrong and must be replaced with
+  word-boundary matching before F5 is considered formally closed.

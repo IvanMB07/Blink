@@ -41,7 +41,7 @@ this phase.
 - [x] Decide authentication for v1: personal token in Windows secure
       credential storage; OAuth only before any public distribution
       (DECISIONS.md D4, 2027-01-01).
-- [ ] Verify Todoist API v1 against a test account: incremental sync with
+- [x] Verify Todoist API v1 against a test account: incremental sync with
       `sync_token`, completing recurring tasks, floating dates vs datetimes,
       time zones, priority mapping, quick-add parsing, rate limits.
       Record findings in `docs/api-verification.md`.
@@ -70,35 +70,47 @@ data yet.
 
 Data layer against the Todoist API v1.
 
-- [ ] Full sync on first run; incremental sync with persisted `sync_token`.
-- [ ] Local cache so the panel renders instantly on open.
-- [ ] Sync triggers: on open when stale, periodic while resident, manual.
-- [ ] Data model for Today (overdue separate) and Upcoming (grouped by day),
+- [x] Full sync on first run; incremental sync with persisted `sync_token`.
+- [x] Local cache so the panel renders instantly on open.
+- [x] Sync triggers: on open when stale, periodic while resident, manual.
+- [x] Data model for Today (overdue separate) and Upcoming (grouped by day),
       with correct date/time-zone handling.
-- [ ] Error handling: offline, rate limit, invalid credential; stale state
+- [x] Error handling: offline, rate limit, invalid credential; stale state
       is visible in the UI.
-- [ ] Write path with confirmation and rollback on failure.
+- [x] Write path with confirmation and rollback on failure.
 
 ## F4 — Usable widget
 
 First version worth using every day.
 
-- [ ] Today view: overdue group, today's tasks by time, priority visible
+- [x] Today view: overdue group, today's tasks by time, priority visible
       without colour alone.
-- [ ] Complete a task from the panel, recurring tasks included.
-- [ ] Empty, loading, offline/stale and error states.
-- [ ] Visual design applied from the F0 mock-up (JustNotes language).
-- [ ] Header with date and last successful sync.
+- [x] Complete a task from the panel, recurring tasks included.
+- [x] Empty, loading, offline/stale and error states.
+- [x] Visual design applied from the F0 mock-up (JustNotes language).
+- [x] Header with date and last successful sync.
 
 ## F5 — Quick actions
 
-- [ ] Quick add input with natural-language parsing where supported.
-- [ ] Postpone a task to tomorrow in one action.
-- [ ] Upcoming view grouped by day.
-- [ ] Open a task in Todoist from the panel.
-- [ ] Mini monthly calendar with task dots; click a day to see its tasks.
+- [x] Quick add input with natural-language parsing where supported.
+- [x] Postpone a task to tomorrow in one action.
+- [x] Upcoming view grouped by day.
+- [x] Open a task in Todoist from the panel.
+- [x] Mini monthly calendar with task dots; click a day to see its tasks.
 
 ## F6 — Windows polish
+
+Implemented and verified with the author's real account on 2027-01-02:
+F3, F4 and F5 above. Known caveats carried into F6: priority is shown by
+an orange dot only (colour alone), and quick-add date detection must be
+reworked (see DECISIONS.md D10).
+
+- [ ] Read-only task detail view: click a task to see name, description,
+      date and priority, with complete, postpone and open in Todoist
+      actions. No editing. (Added 2027-01-02 at the author's request.)
+- [ ] Quick-add: stop guessing dates from substrings; a task added from
+      the panel is for today unless the text carries an explicit date
+      (DECISIONS.md D10).
 
 - [ ] Panel placement for every taskbar position and multi-monitor setups.
 - [ ] DPI and text scaling. (Dark theme only in v1; no light theme.)
