@@ -1845,9 +1845,7 @@ unsafe fn draw(p: &Painter, st: &State, lw: i32, lh: i32) {
     p.line(plus_cx - 5, plus_cy, plus_cx + 5, plus_cy, plus_color, 1);
     p.line(plus_cx, plus_cy - 5, plus_cx, plus_cy + 5, plus_color, 1);
     let qtext = rect(qr.left + 32, qr.top, qr.right - 10, qr.bottom);
-    if let Some(msg) = &st.quick_confirmation {
-        p.text(msg, qtext, ACCENT, 13, false, T_LEFT);
-    } else if st.quick_input.is_empty() {
+    if st.quick_input.is_empty() {
         p.text("Añadir una tarea…", qtext, MUTED, 13, false, T_LEFT);
     } else {
         p.text(&st.quick_input, qtext, TEXT, 13, false, T_LEFT | T_ELLIPSIS);
@@ -1858,10 +1856,20 @@ unsafe fn draw(p: &Painter, st: &State, lw: i32, lh: i32) {
         let cy = (qr.top + qr.bottom) / 2;
         p.line(caret_x, cy - 9, caret_x, cy + 9, ACCENT, 1);
     }
+    if let Some(msg) = &st.quick_confirmation {
+        p.text(
+            msg,
+            rect(PAD, qy - 18, lw - PAD, qy - 2),
+            ACCENT,
+            11,
+            false,
+            T_CENTER,
+        );
+    }
     if st.postpone_flash.is_some() {
         p.text(
             "Pospuesta a mañana",
-            rect(PAD, qy - 18, lw - PAD, qy - 2),
+            rect(PAD, qy - 36, lw - PAD, qy - 20),
             ACCENT,
             11,
             false,
