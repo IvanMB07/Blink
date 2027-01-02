@@ -4,7 +4,8 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::HGLOBAL;
 use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
 use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
-use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MESSAGEBOX_STYLE};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MESSAGEBOX_STYLE, SW_SHOWNORMAL};
 
 /// UTF-16, NUL-terminated.
 pub fn wide(s: &str) -> Vec<u16> {
@@ -31,6 +32,21 @@ pub fn message_box(text: &str, style: MESSAGEBOX_STYLE) {
     let (t, c) = (wide(text), wide("Blink"));
     unsafe {
         MessageBoxW(None, PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), style);
+    }
+}
+
+/// Opens an http(s) URL in the user's default browser.
+pub fn open_url(url: &str) {
+    let url = wide(url);
+    unsafe {
+        let _ = ShellExecuteW(
+            None,
+            windows::core::w!("open"),
+            PCWSTR(url.as_ptr()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        );
     }
 }
 

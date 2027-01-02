@@ -10,6 +10,10 @@ use std::time::{Duration, Instant};
 use blink_core::Hotkey;
 use windows::core::{w, Error, Result, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+};
 use windows::Win32::Graphics::Gdi::{
     CreateSolidBrush, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
 };
@@ -31,6 +35,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
+use crate::sync;
 use crate::tray::{self, MenuCmd};
 use crate::view;
 
@@ -86,7 +91,7 @@ pub unsafe fn create() -> Result<HWND> {
         return Err(Error::from_thread());
     }
     let r = target_rect();
-    CreateWindowExW(
+    let hwnd = CreateWindowExW(
         WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
         CLASS_NAME,
         w!("Blink"),
@@ -99,7 +104,41 @@ pub unsafe fn create() -> Result<HWND> {
         None,
         Some(hinstance.into()),
         None,
-    )
+    )?;
+    style_window(hwnd);
+    windows::Win32::UI::WindowsAndMessaging::SetTimer(
+        Some(hwnd),
+        view::TIMER_PERIODIC_SYNC,
+        view::PERIODIC_SYNC_MS,
+        None,
+    );
+    Ok(hwnd)
+}
+
+/// Rounded corners and the subtle #30343C border via DWM (Windows 11);
+/// older systems simply keep the square frame drawn by the renderer.
+unsafe fn style_window(hwnd: HWND) {
+    let corner = DWMWCP_ROUND;
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_WINDOW_CORNER_PREFERENCE,
+        &corner as *const _ as *const core::ffi::c_void,
+        size_of::<windows::Win32::Graphics::Dwm::DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+    );
+    let border = COLORREF(0x003C_3430);
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_BORDER_COLOR,
+        &border as *const _ as *const core::ffi::c_void,
+        size_of::<COLORREF>() as u32,
+    );
+    let dark = 1u32;
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_USE_IMMERSIVE_DARK_MODE,
+        &dark as *const _ as *const core::ffi::c_void,
+        size_of::<u32>() as u32,
+    );
 }
 
 pub unsafe fn register_hotkey(hwnd: HWND, hotkey: Hotkey) -> Result<()> {
@@ -191,12 +230,14 @@ unsafe fn place_and_show(
 
 unsafe fn show(hwnd: HWND) {
     DEACTIVATED_AT.set(None);
-    view::reset_on_show();
     place_and_show(hwnd, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     activate(hwnd);
+    view::reset_on_show(hwnd);
 }
 
 unsafe fn hide(hwnd: HWND) {
+    view::on_hide();
+    view::release_render();
     let _ = ShowWindow(hwnd, SW_HIDE);
 }
 
@@ -240,6 +281,7 @@ unsafe fn on_tray(hwnd: HWND, lparam: LPARAM) {
                 show(hwnd);
                 view::open_settings();
             }
+            Some(MenuCmd::Refresh) => view::refresh_now(hwnd),
             Some(MenuCmd::Quit) => {
                 let _ = DestroyWindow(hwnd);
             }
@@ -261,6 +303,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if !view::poll_hotkey_capture(hwnd) {
                 let _ = KillTimer(Some(hwnd), view::TIMER_HOTKEY_CAPTURE);
             }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == view::TIMER_PERIODIC_SYNC => {
+            view::periodic_sync(hwnd);
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == view::TIMER_FEEDBACK => {
+            view::feedback_timer(hwnd);
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == view::TIMER_CARET => {
+            view::caret_timer(hwnd);
+            LRESULT(0)
+        }
+        sync::WM_SYNC_EVENT => {
+            view::on_sync_event(hwnd);
             LRESULT(0)
         }
         tray::WM_TRAY => {
@@ -340,6 +398,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if HOTKEY_REGISTERED.get() {
                 let _ = UnregisterHotKey(Some(hwnd), ACTIVE_HOTKEY_ID.get());
             }
+            let _ = KillTimer(Some(hwnd), view::TIMER_PERIODIC_SYNC);
+            let _ = KillTimer(Some(hwnd), view::TIMER_FEEDBACK);
+            let _ = KillTimer(Some(hwnd), view::TIMER_CARET);
+            view::release_render();
             tray::remove(hwnd);
             PostQuitMessage(0);
             LRESULT(0)

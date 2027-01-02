@@ -6,6 +6,12 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod api;
+#[cfg(windows)]
+mod cache;
+#[cfg(windows)]
+mod clock;
+#[cfg(windows)]
 mod config;
 #[cfg(windows)]
 mod credentials;
@@ -17,6 +23,8 @@ mod icon;
 mod panel;
 #[cfg(windows)]
 mod startup;
+#[cfg(windows)]
+mod sync;
 #[cfg(windows)]
 mod tray;
 #[cfg(windows)]
@@ -36,6 +44,47 @@ fn main() {
 
 #[cfg(windows)]
 unsafe fn run() {
+    use std::fs;
+    use std::panic;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    // Panic hook: write to %APPDATA%\Blink\blink.log so crashes are never silent.
+    panic::set_hook(Box::new(|info| {
+        let mut msg = String::new();
+        if let Some(s) = info.payload().downcast_ref::<&str>() {
+            msg.push_str(s);
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            msg.push_str(s);
+        } else {
+            msg.push_str("unknown panic");
+        }
+        if let Some(loc) = info.location() {
+            msg.push_str(&format!(" at {}:{}", loc.file(), loc.line()));
+        }
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let line = format!("[{}] PANIC: {}\n", timestamp, msg);
+        if let Ok(log_path) = log_path() {
+            if let Some(parent) = log_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log_path)
+                .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+        }
+    }));
+
+    fn log_path() -> Result<PathBuf, ()> {
+        std::env::var_os("APPDATA")
+            .map(|p| PathBuf::from(p).join("Blink").join("blink.log"))
+            .ok_or(())
+    }
+
     use windows::core::w;
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::CreateMutexW;
@@ -71,8 +120,7 @@ unsafe fn run() {
         if hotkey == fallback || panel::register_hotkey(hwnd, fallback).is_err() {
             util::message_box(
                 &format!(
-                    "No se pudo registrar {} (otra aplicación lo usa). \
-                     Blink sigue disponible desde el icono de la bandeja.",
+                    "No se pudo registrar {} (otra aplicación lo usa). Blink sigue disponible desde el icono de la bandeja.",
                     hotkey.label()
                 ),
                 MB_ICONWARNING,
