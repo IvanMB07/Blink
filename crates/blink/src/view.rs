@@ -2373,6 +2373,7 @@ pub fn on_sync_event(hwnd: HWND) {
                         continue;
                     }
                     st.pending_complete.remove(&id);
+                    let succeeded = matches!(&result, Ok(()));
                     match result {
                         Ok(()) => {
                             st.complete_flash = Some(id.clone());
@@ -2388,7 +2389,7 @@ pub fn on_sync_event(hwnd: HWND) {
                             set_banner_for_error(st, err);
                         }
                     }
-                    if st.pending_sync {
+                    if st.pending_sync && !succeeded {
                         st.pending_sync = false;
                         need_sync = true;
                     }
