@@ -66,10 +66,6 @@ pub fn take_events() -> Vec<Event> {
         .unwrap_or_default()
 }
 
-pub fn sync_in_progress() -> bool {
-    SYNC_BUSY.load(Ordering::SeqCst)
-}
-
 /// Starts a background sync unless one is already running. A missing
 /// `sync_token` triggers the full sync (`*`), otherwise it is incremental.
 pub fn spawn_sync(

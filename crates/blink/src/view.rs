@@ -195,6 +195,7 @@ struct State {
     quick_input: String,
     quick_focus: bool,
     quick_pending: bool,
+    quick_confirmation: Option<String>,
     pending_complete: HashSet<String>,
     pending_postpone: HashSet<String>,
 }
@@ -297,6 +298,7 @@ fn fresh_state() -> State {
         quick_input: String::new(),
         quick_focus: false,
         quick_pending: false,
+        quick_confirmation: None,
         pending_complete: HashSet::new(),
         pending_postpone: HashSet::new(),
     }
@@ -322,6 +324,7 @@ pub fn reset_on_show(hwnd: HWND) {
         st.hover_row = None;
         st.hover_control = None;
         st.quick_focus = false;
+        st.quick_confirmation = None;
         st.connected = credentials::has_token();
         st.settings.token_saved = st.connected;
         st.connected
@@ -333,15 +336,20 @@ pub fn reset_on_show(hwnd: HWND) {
                     .unwrap_or(true))
     });
     if stale {
-        trigger_sync(hwnd);
+        let (generation, token, tasks) = with_state(|st| {
+            (st.generation, st.sync_token.clone(), st.tasks.clone())
+        });
+        trigger_sync(hwnd, generation, token, tasks);
     }
     invalidate(hwnd);
 }
 
 pub fn periodic_sync(hwnd: HWND) {
-    let should = with_state(|st| st.connected && !st.syncing);
+    let (should, generation, token, tasks) = with_state(|st| {
+        (st.connected && !st.syncing, st.generation, st.sync_token.clone(), st.tasks.clone())
+    });
     if should {
-        trigger_sync(hwnd);
+        trigger_sync(hwnd, generation, token, tasks);
     }
 }
 
@@ -1347,8 +1355,26 @@ unsafe fn draw(p: &Painter, st: &State, lw: i32, lh: i32) {
         p.stroke_round(rect(0, 0, lw, lh), 16, BORDER);
         return;
     }
-    // Header: title, date, last sync, refresh and settings controls.
-    p.text("Blink", rect(PAD, 10, 90, 34), TEXT, 19, true, T_LEFT);
+    // Header: app icon (left), date (center), refresh + sync age (right).
+    // App icon: rounded rect with accent bg + "B" at left margin.
+    let icon_size = 22;
+    let icon_x = PAD;
+    let icon_y = 10;
+    p.round(
+        rect(icon_x, icon_y, icon_x + icon_size, icon_y + icon_size),
+        6,
+        ACCENT,
+        ACCENT,
+    );
+    p.text(
+        "B",
+        rect(icon_x, icon_y, icon_x + icon_size, icon_y + icon_size),
+        BG,
+        14,
+        true,
+        T_CENTER,
+    );
+    // Date centered in header.
     let date = format!(
         "{} {} de {}",
         DAYS[st.today.weekday_mon0() as usize],
@@ -1357,21 +1383,13 @@ unsafe fn draw(p: &Painter, st: &State, lw: i32, lh: i32) {
     );
     p.text(
         &date,
-        rect(90, 10, lw - 64, 33),
+        rect(PAD + icon_size + 10, 10, lw - PAD - 62, 33),
         TEXT,
         13,
         true,
-        T_RIGHT | T_ELLIPSIS,
+        T_CENTER | T_ELLIPSIS,
     );
-    let sync_text = format_sync_age(st.last_sync, st.today, st.syncing);
-    p.text(
-        &sync_text,
-        rect(90, 30, lw - 64, 46),
-        MUTED,
-        10,
-        false,
-        T_RIGHT | T_ELLIPSIS,
-    );
+    // Refresh button at right margin (18px), with sync age below.
     let refresh_color = if st.hover_control == Some(Control::Refresh) {
         TEXT
     } else if st.syncing {
@@ -1379,13 +1397,23 @@ unsafe fn draw(p: &Painter, st: &State, lw: i32, lh: i32) {
     } else {
         MUTED
     };
+    let refresh_x = lw - PAD - 24; // 24px wide, aligned to 18px margin
     p.text(
         "⟳",
-        rect(lw - 62, 8, lw - 34, 36),
+        rect(refresh_x, 8, refresh_x + 24, 36),
         refresh_color,
         17,
         false,
         T_CENTER,
+    );
+    let sync_text = format_sync_age(st.last_sync, st.today, st.syncing);
+    p.text(
+        &sync_text,
+        rect(refresh_x - 2, 30, lw - PAD, 46),
+        MUTED,
+        10,
+        false,
+        T_RIGHT | T_ELLIPSIS,
     );
     let tabs = [
         (Tab::Today, "Hoy"),
@@ -1545,18 +1573,21 @@ unsafe fn draw(p: &Painter, st: &State, lw: i32, lh: i32) {
     }
     if st.quick_focus {
         let w = p.text_width(&st.quick_input, 13, false);
-        let caret_x = (qtext.left as f32 + w + 1.0).min(qtext.right as f32 - 2.0) as i32;
+        let caret_x = (qtext.left as f32 + w + 1.0).min(qr.right as f32 - 2.0) as i32;
         let cy = (qr.top + qr.bottom) / 2;
         p.line(caret_x, cy - 9, caret_x, cy + 9, ACCENT, 1);
     }
-    p.text(
-        "↵",
-        rect(qr.right - 34, qr.top, qr.right - 10, qr.bottom),
-        MUTED,
-        13,
-        false,
-        T_CENTER,
-    );
+    // Confirmation message below input.
+    if let Some(msg) = &st.quick_confirmation {
+        p.text(
+            msg,
+            rect(PAD, lh + 4, lw - PAD, lh + 20),
+            ACCENT,
+            11,
+            false,
+            T_LEFT,
+        );
+    }
 }
 
 pub unsafe fn paint(hwnd: HWND) {
@@ -1645,7 +1676,10 @@ fn persist_cache(st: &State) {
 }
 
 pub fn refresh_now(hwnd: HWND) {
-    trigger_sync(hwnd);
+    let (generation, token, tasks) = with_state(|st| {
+        (st.generation, st.sync_token.clone(), st.tasks.clone())
+    });
+    trigger_sync(hwnd, generation, token, tasks);
 }
 
 pub fn on_mouse_leave(hwnd: HWND) {
@@ -1749,61 +1783,28 @@ fn set_banner_for_error(st: &mut State, err: ApiError) {
     });
 }
 
-fn trigger_sync(hwnd: HWND) {
-    let request = with_state(|st| {
-        if !st.connected {
-            return None;
-        }
-        if sync::sync_in_progress() {
+fn trigger_sync(hwnd: HWND, generation: u64, token: Option<String>, tasks: Vec<blink_core::Task>) {
+    if !sync::spawn_sync(hwnd, generation, token, tasks) {
+        with_state(|st| {
             st.pending_sync = true;
             st.syncing = true;
-            return None;
-        }
-        st.syncing = true;
-        Some((st.generation, st.sync_token.clone(), st.tasks.clone()))
-    });
-    if let Some((generation, token, tasks)) = request {
-        if !sync::spawn_sync(hwnd, generation, token, tasks) {
-            with_state(|st| {
-                st.pending_sync = true;
-                st.syncing = true;
-            });
-        }
+        });
     }
     invalidate(hwnd);
 }
 
-fn complete_task(hwnd: HWND, task: Task) {
-    let spawn = with_state(|st| {
-        if st.pending_complete.contains(&task.id) || st.pending_postpone.contains(&task.id) {
-            return None;
-        }
-        st.pending_complete.insert(task.id.clone());
-        Some((st.generation, task.id, task.recurring))
-    });
-    if let Some((generation, id, recurring)) = spawn {
-        sync::spawn_complete(hwnd, generation, id, recurring);
-    }
+fn complete_task(hwnd: HWND, generation: u64, id: String, recurring: bool) {
+    sync::spawn_complete(hwnd, generation, id, recurring);
     invalidate(hwnd);
 }
 
-fn postpone_task(hwnd: HWND, task: Task) {
-    let spawn = with_state(|st| {
-        if st.pending_complete.contains(&task.id) || st.pending_postpone.contains(&task.id) {
-            return None;
-        }
-        let new_date = st.today.add_days(1);
-        st.pending_postpone.insert(task.id.clone());
-        Some((st.generation, task.id, new_date, task.due_minutes))
-    });
-    if let Some((generation, id, new_date, minutes)) = spawn {
-        sync::spawn_postpone(hwnd, generation, id, new_date, minutes);
-    }
+fn postpone_task(hwnd: HWND, generation: u64, id: String, new_date: blink_core::Date, minutes: Option<u16>) {
+    sync::spawn_postpone(hwnd, generation, id, new_date, minutes);
     invalidate(hwnd);
 }
 
-fn open_task_in_todoist(task: &Task) {
-    let url = format!("https://app.todoist.com/app/task/{}", task.id);
+fn open_task_in_todoist(id: &str) {
+    let url = format!("https://app.todoist.com/app/task/{}", id);
     util::open_url(&url);
 }
 
@@ -1820,6 +1821,10 @@ pub fn on_click(hwnd: HWND, x: i32, y: i32) {
     let mut start_capture = false;
     let mut sync_now = false;
     let mut open_settings_flag = false;
+    // These will be populated inside the with_state closure and used after it returns
+    let mut complete_data: Option<(u64, String, bool)> = None;
+    let mut postpone_data: Option<(u64, String, blink_core::Date, Option<u16>)> = None;
+    let mut open_task_id: Option<String> = None;
     with_state(|st| {
         if st.settings_open {
             let g = settings_geom(lw, &st.settings);
@@ -2021,17 +2026,36 @@ pub fn on_click(hwnd: HWND, x: i32, y: i32) {
         }
         if let Some((task, kind)) = action {
             match kind {
-                0 => complete_task(hwnd, task),
-                1 => postpone_task(hwnd, task),
-                _ => open_task_in_todoist(&task),
+                0 => {
+                    complete_data = Some((st.generation, task.id.clone(), task.recurring));
+                }
+                1 => {
+                    let new_date = st.today.add_days(1);
+                    postpone_data = Some((st.generation, task.id.clone(), new_date, task.due_minutes));
+                }
+                _ => {
+                    open_task_id = Some(task.id.clone());
+                }
             }
         }
     });
+    if let Some((generation, id, recurring)) = complete_data {
+        complete_task(hwnd, generation, id, recurring);
+    }
+    if let Some((generation, id, new_date, minutes)) = postpone_data {
+        postpone_task(hwnd, generation, id, new_date, minutes);
+    }
+    if let Some(id) = open_task_id {
+        open_task_in_todoist(&id);
+    }
     if open_settings_flag {
         with_state(refresh_settings);
     }
     if sync_now {
-        trigger_sync(hwnd);
+        let (generation, token, tasks) = with_state(|st| {
+            (st.generation, st.sync_token.clone(), st.tasks.clone())
+        });
+        trigger_sync(hwnd, generation, token, tasks);
     }
     if start_capture {
         prime_key_states();
@@ -2154,9 +2178,11 @@ pub fn on_sync_event(hwnd: HWND) {
                                 st.quick_input.clear();
                             }
                             st.error = None;
+                            st.quick_confirmation = Some("Tarea creada".to_string());
                             need_sync = true;
                         }
                         Err(err) => {
+                            // Keep the text in the input, show error in banner
                             set_banner_for_error(st, err);
                         }
                     }
@@ -2170,7 +2196,10 @@ pub fn on_sync_event(hwnd: HWND) {
         changed
     });
     if need_sync {
-        trigger_sync(hwnd);
+        let (generation, token, tasks) = with_state(|st| {
+            (st.generation, st.sync_token.clone(), st.tasks.clone())
+        });
+        trigger_sync(hwnd, generation, token, tasks);
     }
     if changed {
         invalidate(hwnd);
@@ -2451,6 +2480,7 @@ pub fn on_char(hwnd: HWND, ch: u32) {
             return false;
         }
         st.quick_input.push(c);
+        st.quick_confirmation = None;
         true
     });
     if changed {
