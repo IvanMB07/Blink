@@ -214,6 +214,7 @@ struct State {
     quick_focus: bool,
     quick_pending: bool,
     quick_confirmation: Option<String>,
+    quick_confirmation_until: Option<Instant>,
     caret_visible: bool,
     pending_complete: HashSet<String>,
     pending_postpone: HashSet<String>,
@@ -380,6 +381,7 @@ fn fresh_state() -> State {
         quick_focus: false,
         quick_pending: false,
         quick_confirmation: None,
+        quick_confirmation_until: None,
         caret_visible: false,
         pending_complete: HashSet::new(),
         pending_postpone: HashSet::new(),
@@ -467,7 +469,16 @@ pub fn feedback_timer(hwnd: HWND) {
             st.postpone_flash = None;
             st.postpone_flash_until = None;
         }
-        active = st.complete_flash.is_some() || st.postpone_flash.is_some();
+        if st
+            .quick_confirmation_until
+            .is_some_and(|until| now >= until)
+        {
+            st.quick_confirmation = None;
+            st.quick_confirmation_until = None;
+        }
+        active = st.complete_flash.is_some()
+            || st.postpone_flash.is_some()
+            || st.quick_confirmation.is_some();
     });
     if let Some(id) = remove_complete {
         with_state(|st| {
@@ -2495,6 +2506,11 @@ pub fn on_sync_event(hwnd: HWND) {
                         Ok(()) => {
                             st.error = None;
                             st.quick_confirmation = Some("Tarea creada".to_string());
+                            st.quick_confirmation_until =
+                                Some(Instant::now() + Duration::from_secs(3));
+                            unsafe {
+                                SetTimer(Some(hwnd), TIMER_FEEDBACK, 50, None);
+                            }
                             need_sync = true;
                         }
                         Err(err) => {
@@ -2696,6 +2712,7 @@ fn submit_quick_add(hwnd: HWND) {
         }
         st.quick_pending = true;
         st.quick_confirmation = None;
+        st.quick_confirmation_until = None;
         st.quick_input.clear();
         Some((st.generation, text, input))
     });
@@ -2867,6 +2884,7 @@ pub fn on_char(hwnd: HWND, ch: u32) {
         }
         st.quick_input.push(c);
         st.quick_confirmation = None;
+        st.quick_confirmation_until = None;
         true
     });
     if changed {
