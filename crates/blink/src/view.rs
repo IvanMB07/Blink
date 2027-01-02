@@ -214,6 +214,7 @@ struct State {
     quick_focus: bool,
     quick_pending: bool,
     quick_confirmation: Option<String>,
+    caret_visible: bool,
     pending_complete: HashSet<String>,
     pending_postpone: HashSet<String>,
     complete_flash: Option<String>,
@@ -379,6 +380,7 @@ fn fresh_state() -> State {
         quick_focus: false,
         quick_pending: false,
         quick_confirmation: None,
+        caret_visible: false,
         pending_complete: HashSet::new(),
         pending_postpone: HashSet::new(),
         complete_flash: None,
@@ -408,6 +410,7 @@ pub fn reset_on_show(hwnd: HWND) {
         st.hover_row = None;
         st.hover_control = None;
         st.quick_focus = false;
+        st.caret_visible = false;
         st.quick_confirmation = None;
         st.connected = credentials::has_token();
         st.settings.token_saved = st.connected;
@@ -480,6 +483,24 @@ pub fn feedback_timer(hwnd: HWND) {
     if !active {
         unsafe {
             let _ = KillTimer(Some(hwnd), TIMER_FEEDBACK);
+        }
+    }
+    invalidate(hwnd);
+}
+
+pub fn caret_timer(hwnd: HWND) {
+    let active = with_state(|st| {
+        let active = st.quick_focus || (st.settings_open && st.settings.token_focus);
+        if active {
+            st.caret_visible = !st.caret_visible;
+        } else {
+            st.caret_visible = false;
+        }
+        active
+    });
+    if !active {
+        unsafe {
+            let _ = KillTimer(Some(hwnd), TIMER_CARET);
         }
     }
     invalidate(hwnd);
@@ -1070,6 +1091,7 @@ unsafe fn draw_input(
     placeholder: &str,
     focused: bool,
     hovered: bool,
+    caret_visible: bool,
 ) {
     let border = if focused {
         ACCENT
@@ -1083,7 +1105,7 @@ unsafe fn draw_input(
     let label = if text.is_empty() { placeholder } else { text };
     let color = if text.is_empty() { MUTED } else { TEXT };
     p.text(label, inner, color, 13, false, T_LEFT | T_ELLIPSIS);
-    if focused {
+    if focused && caret_visible {
         let w = p.text_width(text, 13, false);
         let caret_x = (r.left as f32 + 12.0 + w + 1.0).min(r.right as f32 - 10.0) as i32;
         let cy = (r.top + r.bottom) / 2;
@@ -1167,6 +1189,7 @@ unsafe fn draw_settings(p: &Painter, st: &State, lw: i32, lh: i32) {
             placeholder,
             st.settings.token_focus,
             hover == Some(Control::TokenField),
+            st.caret_visible,
         );
         draw_button(p, save, "Guardar", true, hover == Some(Control::Save));
     }
@@ -1196,7 +1219,15 @@ unsafe fn draw_settings(p: &Painter, st: &State, lw: i32, lh: i32) {
     }
     draw_section_label(p, "ATAJO", lw, g.atajo_label_y);
     if st.settings.hotkey_capture {
-        draw_input(p, g.hotkey_field, "", "Pulsa una combinación…", true, false);
+        draw_input(
+            p,
+            g.hotkey_field,
+            "",
+            "Pulsa una combinación…",
+            true,
+            false,
+            st.caret_visible,
+        );
     } else {
         let label = st.settings.hotkey.label();
         draw_input(
@@ -1206,6 +1237,7 @@ unsafe fn draw_settings(p: &Painter, st: &State, lw: i32, lh: i32) {
             "",
             false,
             hover == Some(Control::HotkeyField),
+            st.caret_visible,
         );
     }
     if let Some(msg) = st.settings.hotkey_message {
@@ -1820,7 +1852,7 @@ unsafe fn draw(p: &Painter, st: &State, lw: i32, lh: i32) {
     } else {
         p.text(&st.quick_input, qtext, TEXT, 13, false, T_LEFT | T_ELLIPSIS);
     }
-    if st.quick_focus {
+    if st.quick_focus && st.caret_visible {
         let w = p.text_width(&st.quick_input, 13, false);
         let caret_x = (qtext.left as f32 + w + 1.0).min(qr.right as f32 - 2.0) as i32;
         let cy = (qr.top + qr.bottom) / 2;
@@ -1904,6 +1936,7 @@ fn invalidate(hwnd: HWND) {
 pub fn on_hide() {
     with_state(|st| {
         st.quick_focus = false;
+        st.caret_visible = false;
         st.hover_row = None;
         st.hover_control = None;
         if st.settings_open {
@@ -2078,6 +2111,7 @@ pub fn on_click(hwnd: HWND, x: i32, y: i32) {
     let lx = (x as f32 / dpi_val).round() as i32;
     let ly = (y as f32 / dpi_val).round() as i32;
     let mut start_capture = false;
+    let mut start_caret = false;
     let mut sync_now = false;
     let mut open_settings_flag = false;
     // These will be populated inside the with_state closure and used after it returns
@@ -2094,6 +2128,8 @@ pub fn on_click(hwnd: HWND, x: i32, y: i32) {
             match ctrl {
                 Some(Control::TokenField) => {
                     st.settings.token_focus = true;
+                    st.caret_visible = true;
+                    start_caret = true;
                 }
                 Some(Control::Save) => {
                     let token = st.settings.token_input.trim().to_string();
@@ -2186,11 +2222,13 @@ pub fn on_click(hwnd: HWND, x: i32, y: i32) {
                     st.settings.hotkey_capture = false;
                     st.settings.hotkey_message = None;
                     st.hover_control = None;
+                    st.caret_visible = false;
                 }
             }
             return;
         }
         st.quick_focus = false;
+        st.caret_visible = false;
         if point_in(rect(lw - 66, 8, lw - 30, 40), lx, ly) {
             sync_now = true;
             return;
@@ -2224,6 +2262,8 @@ pub fn on_click(hwnd: HWND, x: i32, y: i32) {
         let qr = rect(PAD, lh - QUICK_H + 9, lw - PAD, lh - 9);
         if point_in(qr, lx, ly) {
             st.quick_focus = true;
+            st.caret_visible = true;
+            start_caret = true;
             return;
         }
         let top = content_top(st);
@@ -2315,6 +2355,11 @@ pub fn on_click(hwnd: HWND, x: i32, y: i32) {
         let (generation, token, tasks) =
             with_state(|st| (st.generation, st.sync_token.clone(), st.tasks.clone()));
         trigger_sync(hwnd, generation, token, tasks);
+    }
+    if start_caret {
+        unsafe {
+            SetTimer(Some(hwnd), TIMER_CARET, 500, None);
+        }
     }
     if start_capture {
         prime_key_states();
@@ -2499,6 +2544,7 @@ pub fn on_wheel(hwnd: HWND, delta: i32) {
 pub const TIMER_HOTKEY_CAPTURE: usize = 1;
 pub const TIMER_PERIODIC_SYNC: usize = 2;
 pub const TIMER_FEEDBACK: usize = 3;
+pub const TIMER_CARET: usize = 4;
 /// Resident background refresh: conservative so request volume stays low.
 pub const PERIODIC_SYNC_MS: u32 = 5 * 60 * 1000;
 
@@ -2641,6 +2687,7 @@ fn submit_quick_add(hwnd: HWND) {
             text = format!("hoy {}", text);
         }
         st.quick_pending = true;
+        st.quick_confirmation = None;
         st.quick_input.clear();
         Some((st.generation, text, input))
     });
@@ -2686,8 +2733,10 @@ pub fn on_keydown(hwnd: HWND, vk: u16) -> bool {
                 || (st.settings_open && (st.settings.token_focus || st.settings.hotkey_capture));
             if !st.settings_open {
                 st.quick_focus = false;
+                st.caret_visible = false;
             } else if st.settings.token_focus || st.settings.hotkey_capture {
                 st.settings.token_focus = false;
+                st.caret_visible = false;
                 st.settings.hotkey_capture = false;
             } else {
                 // Close settings on Esc when no input focus
