@@ -3,8 +3,10 @@
 //! `native-tls`; response parsing is pure and tested with fake JSON.
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use blink_core::{format_naive_datetime, normalize_due, Date, Priority, Task};
 use serde_json::{json, Value};
@@ -18,6 +20,8 @@ pub enum ApiError {
     Server(u16),
     Http(u16),
     Network,
+    Tls,
+    Timeout,
     Parse,
 }
 
@@ -27,6 +31,8 @@ impl ApiError {
             ApiError::Unauthorized => "Token no válido",
             ApiError::RateLimited => "Demasiadas peticiones",
             ApiError::Network => "Sin conexión · datos guardados",
+            ApiError::Tls => "Error TLS/SSL",
+            ApiError::Timeout => "Tiempo de espera agotado",
             ApiError::Server(_) | ApiError::Http(_) | ApiError::Parse => "Error de Todoist",
         }
     }
@@ -55,6 +61,68 @@ fn classify_status(status: u16) -> Result<(), ApiError> {
     }
 }
 
+fn log_sync_error(context: &str, err: &ApiError, status: Option<u16>) {
+    // Log to %APPDATA%\Blink\blink.log (no token, no task data)
+    if let Ok(log_path) = log_path() {
+        if let Some(parent) = log_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let status_str = status
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "N/A".to_string());
+        let line = format!(
+            "[{}] {}: {:?} (HTTP {})\n",
+            timestamp, context, err, status_str
+        );
+        let _ = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+    }
+}
+
+fn log_path() -> Result<PathBuf, ()> {
+    std::env::var_os("APPDATA")
+        .map(|p| PathBuf::from(p).join("Blink").join("blink.log"))
+        .ok_or(())
+}
+
+fn classify_ureq_error(err: &ureq::Error) -> (ApiError, Option<u16>) {
+    match err {
+        ureq::Error::StatusCode(code) => (ApiError::Http(*code), Some(*code)),
+        ureq::Error::Timeout(_) => (ApiError::Timeout, None),
+        ureq::Error::Tls(_) | ureq::Error::NativeTls(_) => (ApiError::Tls, None),
+        ureq::Error::Io(io_err) => {
+            if matches!(io_err.kind(), std::io::ErrorKind::TimedOut) {
+                (ApiError::Timeout, None)
+            } else {
+                (ApiError::Network, None)
+            }
+        }
+        ureq::Error::HostNotFound
+        | ureq::Error::ConnectionFailed
+        | ureq::Error::Protocol(_)
+        | ureq::Error::Http(_)
+        | ureq::Error::BadUri(_)
+        | ureq::Error::RedirectFailed
+        | ureq::Error::InvalidProxyUrl
+        | ureq::Error::BodyExceedsLimit(_)
+        | ureq::Error::TooManyRedirects
+        | ureq::Error::TlsRequired
+        | ureq::Error::Other(_)
+        | ureq::Error::BodyStalled
+        | ureq::Error::RequireHttpsOnly(_)
+        | ureq::Error::LargeResponseHeader(_, _)
+        | ureq::Error::ConnectProxyFailed(_) => (ApiError::Network, None),
+        _ => (ApiError::Network, None),
+    }
+}
+
 fn request(path: &str, token: &str, body: Option<&str>) -> Result<String, ApiError> {
     let auth = format!("Bearer {token}");
     let req = agent()
@@ -62,18 +130,23 @@ fn request(path: &str, token: &str, body: Option<&str>) -> Result<String, ApiErr
         .header("Authorization", &auth)
         .header("Accept", "application/json");
     let result = match body {
-        Some(body) => req
-            .header("Content-Type", "application/json")
-            .send(body)
-            .map_err(|_| ApiError::Network),
-        None => req.send("").map_err(|_| ApiError::Network),
+        Some(body) => req.header("Content-Type", "application/json").send(body),
+        None => req.send(""),
     };
-    let mut response = result?;
+    let mut response = match result {
+        Ok(r) => r,
+        Err(e) => {
+            let (api_err, status) = classify_ureq_error(&e);
+            log_sync_error("request_transport", &api_err, status);
+            return Err(api_err);
+        }
+    };
     let status = response.status().as_u16();
-    let text = response
-        .body_mut()
-        .read_to_string()
-        .map_err(|_| ApiError::Network)?;
+    let text = response.body_mut().read_to_string().map_err(|_e| {
+        let err = ApiError::Network;
+        log_sync_error("read_body", &err, Some(status));
+        err
+    })?;
     classify_status(status)?;
     Ok(text)
 }
@@ -219,11 +292,17 @@ pub fn sync(
 ) -> Result<SyncOutcome, ApiError> {
     let body = sync_request_body(sync_token);
     let response = request("/sync", token, Some(&body))?;
-    parse_sync_response(&response, current, local)
+    parse_sync_response(&response, current, local).inspect_err(|e| {
+        log_sync_error("parse_sync_response", e, None);
+    })
 }
 
 pub fn close_task(token: &str, id: &str) -> Result<(), ApiError> {
-    request(&format!("/tasks/{id}/close"), token, None).map(|_| ())
+    request(&format!("/tasks/{id}/close"), token, None)
+        .map(|_| ())
+        .inspect_err(|e| {
+            log_sync_error("close_task", e, None);
+        })
 }
 
 pub fn postpone_task(
@@ -233,12 +312,20 @@ pub fn postpone_task(
     minutes: Option<u16>,
 ) -> Result<(), ApiError> {
     let body = postpone_body(date, minutes);
-    request(&format!("/tasks/{id}"), token, Some(&body)).map(|_| ())
+    request(&format!("/tasks/{id}"), token, Some(&body))
+        .map(|_| ())
+        .inspect_err(|e| {
+            log_sync_error("postpone_task", e, None);
+        })
 }
 
 pub fn quick_add(token: &str, text: &str) -> Result<(), ApiError> {
     let body = quick_add_body(text);
-    request("/tasks/quick", token, Some(&body)).map(|_| ())
+    request("/tasks/quick", token, Some(&body))
+        .map(|_| ())
+        .inspect_err(|e| {
+            log_sync_error("quick_add", e, None);
+        })
 }
 
 #[cfg(test)]
