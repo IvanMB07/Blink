@@ -309,6 +309,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             view::periodic_sync(hwnd);
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == view::TIMER_FEEDBACK => {
+            view::feedback_timer(hwnd);
+            LRESULT(0)
+        }
         sync::WM_SYNC_EVENT => {
             view::on_sync_event(hwnd);
             LRESULT(0)
@@ -391,6 +395,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let _ = UnregisterHotKey(Some(hwnd), ACTIVE_HOTKEY_ID.get());
             }
             let _ = KillTimer(Some(hwnd), view::TIMER_PERIODIC_SYNC);
+            let _ = KillTimer(Some(hwnd), view::TIMER_FEEDBACK);
             view::release_render();
             tray::remove(hwnd);
             PostQuitMessage(0);

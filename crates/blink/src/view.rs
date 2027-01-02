@@ -4,15 +4,17 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
 use blink_core::{calendar_dots, tasks_on, today_view, upcoming_view, Date, Hotkey, Task};
-use windows::core::w;
+use windows::core::{w, Interface};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget, ID2D1Factory, ID2D1RenderTarget,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
     D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
     D2D1_FEATURE_LEVEL_DEFAULT, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
     D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE,
@@ -26,17 +28,24 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, HDC, PAINTSTRUCT};
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapDecoder,
+    IWICBitmapFrameDecode, IWICFormatConverter, IWICImagingFactory, IWICStream,
+    WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
+};
+use windows::Win32::System::Com::CoCreateInstance;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL,
     VK_ESCAPE, VK_MENU, VK_RETURN, VK_SHIFT, VK_V,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, SetTimer};
+use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, KillTimer, SetTimer};
 use windows_numerics::Vector2;
 
 use crate::api::ApiError;
 use crate::cache::{self, CacheData};
+use crate::ico;
 use crate::sync::{self, Event};
 use crate::{clock, credentials, util};
 
@@ -96,6 +105,15 @@ struct Color(u8, u8, u8);
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color(r, g, b)
+}
+
+fn fade_color(c: Color, progress: f32) -> Color {
+    let t = progress.clamp(0.0, 1.0);
+    Color(
+        (c.0 as f32 + (BG.0 as f32 - c.0 as f32) * t).round() as u8,
+        (c.1 as f32 + (BG.1 as f32 - c.1 as f32) * t).round() as u8,
+        (c.2 as f32 + (BG.2 as f32 - c.2 as f32) * t).round() as u8,
+    )
 }
 
 const BG: Color = rgb(0x19, 0x1B, 0x20);
@@ -198,6 +216,10 @@ struct State {
     quick_confirmation: Option<String>,
     pending_complete: HashSet<String>,
     pending_postpone: HashSet<String>,
+    complete_flash: Option<String>,
+    complete_flash_until: Option<Instant>,
+    postpone_flash: Option<String>,
+    postpone_flash_until: Option<Instant>,
 }
 
 thread_local! {
@@ -209,6 +231,7 @@ struct Renderer {
     factory: Option<ID2D1Factory>,
     dwrite: Option<IDWriteFactory>,
     target: Option<ID2D1DCRenderTarget>,
+    app_icon: Option<ID2D1Bitmap>,
 }
 
 impl Renderer {
@@ -217,6 +240,7 @@ impl Renderer {
             factory: None,
             dwrite: None,
             target: None,
+            app_icon: None,
         }
     }
 
@@ -231,7 +255,7 @@ impl Renderer {
         if self.dwrite.is_none() {
             self.dwrite = DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED).ok();
         }
-        if self.target.is_some() {
+        if self.target.is_some() && self.app_icon.is_some() {
             return;
         }
         let Some(factory) = self.factory.as_ref() else {
@@ -248,10 +272,64 @@ impl Renderer {
             usage: Default::default(),
             minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
         };
-        if let Ok(target) = factory.CreateDCRenderTarget(&props) {
-            target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
-            self.target = Some(target);
+        if self.target.is_none() {
+            if let Ok(target) = factory.CreateDCRenderTarget(&props) {
+                target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
+                self.target = Some(target);
+            }
         }
+        if self.app_icon.is_none() {
+            let ico_bytes = include_bytes!("../../../assets/icon/blink.ico");
+            if let (Some(entry), Some(target)) = (ico::pick(ico_bytes, 32), self.target.as_ref()) {
+                if let Ok(bitmap) = Self::load_app_icon_from_ico(target, entry.data) {
+                    self.app_icon = Some(bitmap);
+                }
+            }
+        }
+    }
+
+    /// Loads app icon from ICO entry bytes (PNG or BMP) into a D2D1Bitmap.
+    /// Uses WIC (Windows Imaging Component) to decode the image.
+    unsafe fn load_app_icon_from_ico(
+        target: &ID2D1DCRenderTarget,
+        ico_entry_data: &[u8],
+    ) -> Result<ID2D1Bitmap, windows::core::Error> {
+        // Create WIC imaging factory
+        let wic_factory: IWICImagingFactory = CoCreateInstance(
+            &CLSID_WICImagingFactory,
+            None,
+            windows::Win32::System::Com::CLSCTX_INPROC_SERVER,
+        )?;
+
+        // Create stream from memory
+        let stream: IWICStream = wic_factory.CreateStream()?;
+        stream.InitializeFromMemory(ico_entry_data)?;
+
+        // Create decoder (auto-detect PNG or BMP)
+        let decoder: IWICBitmapDecoder = wic_factory.CreateDecoderFromStream(
+            &stream,
+            std::ptr::null(),
+            WICDecodeMetadataCacheOnDemand,
+        )?;
+
+        // Get first frame
+        let frame: IWICBitmapFrameDecode = decoder.GetFrame(0)?;
+
+        // Convert to 32bpp PBGRA (premultiplied alpha) for D2D
+        let converter: IWICFormatConverter = wic_factory.CreateFormatConverter()?;
+        converter.Initialize(
+            &frame,
+            &GUID_WICPixelFormat32bppPBGRA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )?;
+
+        // Create D2D bitmap from WIC bitmap
+        target
+            .cast::<ID2D1RenderTarget>()?
+            .CreateBitmapFromWicBitmap(&converter, None)
     }
 }
 
@@ -259,6 +337,7 @@ pub fn release_render() {
     RENDERER.with(|r| {
         let mut renderer = r.borrow_mut();
         renderer.target = None;
+        renderer.app_icon = None;
     });
 }
 
@@ -301,6 +380,10 @@ fn fresh_state() -> State {
         quick_confirmation: None,
         pending_complete: HashSet::new(),
         pending_postpone: HashSet::new(),
+        complete_flash: None,
+        complete_flash_until: None,
+        postpone_flash: None,
+        postpone_flash_until: None,
     }
 }
 
@@ -336,9 +419,8 @@ pub fn reset_on_show(hwnd: HWND) {
                     .unwrap_or(true))
     });
     if stale {
-        let (generation, token, tasks) = with_state(|st| {
-            (st.generation, st.sync_token.clone(), st.tasks.clone())
-        });
+        let (generation, token, tasks) =
+            with_state(|st| (st.generation, st.sync_token.clone(), st.tasks.clone()));
         trigger_sync(hwnd, generation, token, tasks);
     }
     invalidate(hwnd);
@@ -346,11 +428,60 @@ pub fn reset_on_show(hwnd: HWND) {
 
 pub fn periodic_sync(hwnd: HWND) {
     let (should, generation, token, tasks) = with_state(|st| {
-        (st.connected && !st.syncing, st.generation, st.sync_token.clone(), st.tasks.clone())
+        (
+            st.connected && !st.syncing,
+            st.generation,
+            st.sync_token.clone(),
+            st.tasks.clone(),
+        )
     });
     if should {
         trigger_sync(hwnd, generation, token, tasks);
     }
+    feedback_timer(hwnd);
+}
+
+pub fn feedback_timer(hwnd: HWND) {
+    let mut sync_after = false;
+    let mut active = false;
+    let mut remove_complete = None;
+    with_state(|st| {
+        let now = Instant::now();
+        if st.complete_flash_until.is_some_and(|until| now >= until) {
+            let id = st.complete_flash.take();
+            st.complete_flash_until = None;
+            if let Some(id) = id {
+                if let Some(task) = st.tasks.iter().find(|task| task.id == id) {
+                    if !task.recurring {
+                        remove_complete = Some(id);
+                    }
+                }
+            }
+            sync_after = true;
+        }
+        if st.postpone_flash_until.is_some_and(|until| now >= until) {
+            st.postpone_flash = None;
+            st.postpone_flash_until = None;
+        }
+        active = st.complete_flash.is_some() || st.postpone_flash.is_some();
+    });
+    if let Some(id) = remove_complete {
+        with_state(|st| {
+            st.tasks.retain(|task| task.id != id);
+            persist_cache(st);
+        });
+    }
+    if sync_after {
+        let (generation, token, tasks) =
+            with_state(|st| (st.generation, st.sync_token.clone(), st.tasks.clone()));
+        trigger_sync(hwnd, generation, token, tasks);
+    }
+    if !active {
+        unsafe {
+            let _ = KillTimer(Some(hwnd), TIMER_FEEDBACK);
+        }
+    }
+    invalidate(hwnd);
 }
 
 /// Opens the settings view inside the panel, keeping the current tab for
@@ -649,6 +780,14 @@ enum Row<'a> {
     Header(String),
     Hint(String),
     Task(&'a Task, Option<String>),
+}
+
+struct RowFeedback<'a> {
+    pending_complete: &'a HashSet<String>,
+    pending_postpone: &'a HashSet<String>,
+    complete_flash: Option<&'a str>,
+    postpone_flash: Option<&'a str>,
+    complete_flash_progress: f32,
 }
 
 fn row_height(row: &Row) -> i32 {
@@ -985,7 +1124,14 @@ unsafe fn draw_settings(p: &Painter, st: &State, lw: i32, lh: i32) {
     let g = settings_geom(lw, &st.settings);
     let hover = st.hover_control;
 
-    p.text("Ajustes", rect(PAD, 10, lw - PAD, 40), TEXT, 19, true, T_LEFT);
+    p.text(
+        "Ajustes",
+        rect(PAD, 10, lw - PAD, 40),
+        TEXT,
+        19,
+        true,
+        T_LEFT,
+    );
     p.line(PAD, 50, lw - PAD, 50, BORDER, 1);
 
     draw_section_label(p, "CUENTA", lw, g.account_label_y);
@@ -1243,8 +1389,7 @@ unsafe fn draw_row(
     row: &Row<'_>,
     y: i32,
     hovered: bool,
-    pending_complete: &HashSet<String>,
-    pending_postpone: &HashSet<String>,
+    feedback: &RowFeedback<'_>,
 ) {
     match row {
         Row::Header(label) => {
@@ -1282,12 +1427,57 @@ unsafe fn draw_row(
             }
             let check_cx = PAD + 9;
             let check_cy = top + h / 2;
-            let pending =
-                pending_complete.contains(&task.id) || pending_postpone.contains(&task.id);
+            let pending = feedback.pending_complete.contains(&task.id)
+                || feedback.pending_postpone.contains(&task.id);
+            let is_complete_flash = feedback.complete_flash == Some(task.id.as_str());
+            let is_postpone_flash = feedback.postpone_flash == Some(task.id.as_str());
+            let row_fade = |c: Color| fade_color(c, feedback.complete_flash_progress);
+            let check_fill = if is_complete_flash {
+                row_fade(ACCENT)
+            } else {
+                ACCENT
+            };
+            let check_border = if is_complete_flash {
+                row_fade(ACCENT)
+            } else {
+                ACCENT
+            };
+            let check_mark = if is_complete_flash {
+                row_fade(TEXT)
+            } else {
+                BG
+            };
             if pending {
                 let cx = PAD + 9;
                 let cy = top + h / 2;
                 p.circle(cx, cy, 8, Some(MUTED), ACCENT);
+            } else if is_complete_flash {
+                // Complete flash: filled orange circle with white checkmark
+                p.circle(check_cx, check_cy, 8, Some(check_fill), check_border);
+                // White checkmark
+                p.line(
+                    check_cx - 3,
+                    check_cy,
+                    check_cx - 1,
+                    check_cy + 2,
+                    check_mark,
+                    2,
+                );
+                p.line(
+                    check_cx - 1,
+                    check_cy + 2,
+                    check_cx + 3,
+                    check_cy - 2,
+                    check_mark,
+                    2,
+                );
+            } else if is_postpone_flash {
+                // Postpone flash: orange clock icon with "mañana" text
+                p.circle(check_cx, check_cy, 8, Some(ACCENT), ACCENT);
+                // Small clock indicator
+                p.circle(check_cx, check_cy, 5, None, BG);
+                p.line(check_cx, check_cy - 5, check_cx, check_cy, BG, 1);
+                p.line(check_cx, check_cy, check_cx + 3, check_cy + 1, BG, 1);
             } else {
                 p.circle(check_cx, check_cy, 8, None, MUTED);
             }
@@ -1306,7 +1496,21 @@ unsafe fn draw_row(
             };
             // Draw priority dot (always visible for high priority, not just when not hovered)
             if has_priority_dot {
-                p.circle(priority_dot_x, title_cy, 4, Some(ACCENT), ACCENT);
+                p.circle(
+                    priority_dot_x,
+                    title_cy,
+                    4,
+                    Some(if is_complete_flash {
+                        row_fade(ACCENT)
+                    } else {
+                        ACCENT
+                    }),
+                    if is_complete_flash {
+                        row_fade(ACCENT)
+                    } else {
+                        ACCENT
+                    },
+                );
             }
             if hovered {
                 p.line(lw - PAD - 70, top + 9, lw - PAD - 70, bottom - 9, BORDER, 1);
@@ -1329,7 +1533,11 @@ unsafe fn draw_row(
             p.text(
                 &task.title,
                 title_rect,
-                TEXT,
+                if is_complete_flash {
+                    row_fade(TEXT)
+                } else {
+                    TEXT
+                },
                 13,
                 false,
                 T_LEFT | T_ELLIPSIS,
@@ -1338,7 +1546,27 @@ unsafe fn draw_row(
                 p.text(
                     when,
                     rect(PAD + 26, top + 25, text_right, top + 41),
-                    MUTED,
+                    if is_complete_flash {
+                        row_fade(MUTED)
+                    } else {
+                        MUTED
+                    },
+                    11,
+                    false,
+                    T_LEFT | T_ELLIPSIS,
+                );
+            }
+            // Postpone flash text: "Pospuesta a mañana" under title
+            if is_postpone_flash {
+                let flash_rect = if when.is_some() {
+                    rect(PAD + 26, top + 25, text_right, top + 41)
+                } else {
+                    rect(PAD + 26, top + 20, text_right, top + 36)
+                };
+                p.text(
+                    "Pospuesta a mañana",
+                    flash_rect,
+                    ACCENT,
                     11,
                     false,
                     T_LEFT | T_ELLIPSIS,
@@ -1355,25 +1583,30 @@ unsafe fn draw(p: &Painter, st: &State, lw: i32, lh: i32) {
         p.stroke_round(rect(0, 0, lw, lh), 16, BORDER);
         return;
     }
-    // Header: app icon (left), date (center), refresh + sync age (right).
-    // App icon: rounded rect with accent bg + "B" at left margin.
+    // Header: app icon (left), date (center), refresh (right).
+    // App icon: loaded from embedded ICO (assets/icon/blink.ico), 22px logical.
     let icon_size = 22;
     let icon_x = PAD;
     let icon_y = 10;
-    p.round(
-        rect(icon_x, icon_y, icon_x + icon_size, icon_y + icon_size),
-        6,
-        ACCENT,
-        ACCENT,
-    );
-    p.text(
-        "B",
-        rect(icon_x, icon_y, icon_x + icon_size, icon_y + icon_size),
-        BG,
-        14,
-        true,
-        T_CENTER,
-    );
+    // Try to draw the loaded app icon bitmap
+    let app_icon = RENDERER.with(|r| r.borrow().app_icon.clone());
+    if let Some(icon) = app_icon {
+        let dr = D2D_RECT_F {
+            left: icon_x as f32,
+            top: icon_y as f32,
+            right: (icon_x + 22) as f32,
+            bottom: (icon_y + 22) as f32,
+        };
+        unsafe {
+            p.rt.DrawBitmap(
+                &icon,
+                Some(&dr),
+                1.0,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                None,
+            );
+        }
+    }
     // Date centered in header.
     let date = format!(
         "{} {} de {}",
@@ -1389,7 +1622,17 @@ unsafe fn draw(p: &Painter, st: &State, lw: i32, lh: i32) {
         true,
         T_CENTER | T_ELLIPSIS,
     );
-    // Refresh button at right margin (18px), with sync age below.
+    // Sync age under date, centered, muted, smaller.
+    let sync_text = format_sync_age(st.last_sync, st.today, st.syncing);
+    p.text(
+        &sync_text,
+        rect(PAD + icon_size + 10, 30, lw - PAD - 62, 46),
+        MUTED,
+        10,
+        false,
+        T_CENTER | T_ELLIPSIS,
+    );
+    // Refresh button at right margin (18px).
     let refresh_color = if st.hover_control == Some(Control::Refresh) {
         TEXT
     } else if st.syncing {
@@ -1405,15 +1648,6 @@ unsafe fn draw(p: &Painter, st: &State, lw: i32, lh: i32) {
         17,
         false,
         T_CENTER,
-    );
-    let sync_text = format_sync_age(st.last_sync, st.today, st.syncing);
-    p.text(
-        &sync_text,
-        rect(refresh_x - 2, 30, lw - PAD, 46),
-        MUTED,
-        10,
-        false,
-        T_RIGHT | T_ELLIPSIS,
     );
     let tabs = [
         (Tab::Today, "Hoy"),
@@ -1538,10 +1772,25 @@ unsafe fn draw(p: &Painter, st: &State, lw: i32, lh: i32) {
         let rows = rows_for(st);
         let pending_complete = &st.pending_complete;
         let pending_postpone = &st.pending_postpone;
+        let complete_flash = st.complete_flash.as_deref();
+        let postpone_flash = st.postpone_flash.as_deref();
+        let complete_flash_progress = st.complete_flash_until.map_or(0.0, |until| {
+            let remaining = until
+                .saturating_duration_since(Instant::now())
+                .as_secs_f32();
+            1.0 - (remaining / 0.65).clamp(0.0, 1.0)
+        });
         let mut task_index = 0usize;
         for row in &rows {
             let hovered = matches!(row, Row::Task(..)) && st.hover_row == Some(task_index);
-            draw_row(p, lw, row, y, hovered, pending_complete, pending_postpone);
+            let feedback = RowFeedback {
+                pending_complete,
+                pending_postpone,
+                complete_flash,
+                postpone_flash,
+                complete_flash_progress,
+            };
+            draw_row(p, lw, row, y, hovered, &feedback);
             if matches!(row, Row::Task(..)) {
                 task_index += 1;
             }
@@ -1566,7 +1815,9 @@ unsafe fn draw(p: &Painter, st: &State, lw: i32, lh: i32) {
         T_CENTER,
     );
     let qtext = rect(qr.left + 32, qr.top, qr.right - 10, qr.bottom);
-    if st.quick_input.is_empty() {
+    if let Some(msg) = &st.quick_confirmation {
+        p.text(msg, qtext, ACCENT, 13, false, T_LEFT);
+    } else if st.quick_input.is_empty() {
         p.text("Añadir una tarea…", qtext, MUTED, 13, false, T_LEFT);
     } else {
         p.text(&st.quick_input, qtext, TEXT, 13, false, T_LEFT | T_ELLIPSIS);
@@ -1577,15 +1828,14 @@ unsafe fn draw(p: &Painter, st: &State, lw: i32, lh: i32) {
         let cy = (qr.top + qr.bottom) / 2;
         p.line(caret_x, cy - 9, caret_x, cy + 9, ACCENT, 1);
     }
-    // Confirmation message below input.
-    if let Some(msg) = &st.quick_confirmation {
+    if st.postpone_flash.is_some() {
         p.text(
-            msg,
-            rect(PAD, lh + 4, lw - PAD, lh + 20),
+            "Pospuesta a mañana",
+            rect(PAD, qy - 18, lw - PAD, qy - 2),
             ACCENT,
             11,
             false,
-            T_LEFT,
+            T_CENTER,
         );
     }
 }
@@ -1676,9 +1926,8 @@ fn persist_cache(st: &State) {
 }
 
 pub fn refresh_now(hwnd: HWND) {
-    let (generation, token, tasks) = with_state(|st| {
-        (st.generation, st.sync_token.clone(), st.tasks.clone())
-    });
+    let (generation, token, tasks) =
+        with_state(|st| (st.generation, st.sync_token.clone(), st.tasks.clone()));
     trigger_sync(hwnd, generation, token, tasks);
 }
 
@@ -1793,12 +2042,24 @@ fn trigger_sync(hwnd: HWND, generation: u64, token: Option<String>, tasks: Vec<b
     invalidate(hwnd);
 }
 
-fn complete_task(hwnd: HWND, generation: u64, id: String, recurring: bool) {
-    sync::spawn_complete(hwnd, generation, id, recurring);
+fn complete_task(hwnd: HWND, generation: u64, id: String) {
+    with_state(|st| {
+        st.pending_complete.insert(id.clone());
+    });
+    sync::spawn_complete(hwnd, generation, id);
     invalidate(hwnd);
 }
 
-fn postpone_task(hwnd: HWND, generation: u64, id: String, new_date: blink_core::Date, minutes: Option<u16>) {
+fn postpone_task(
+    hwnd: HWND,
+    generation: u64,
+    id: String,
+    new_date: blink_core::Date,
+    minutes: Option<u16>,
+) {
+    with_state(|st| {
+        st.pending_postpone.insert(id.clone());
+    });
     sync::spawn_postpone(hwnd, generation, id, new_date, minutes);
     invalidate(hwnd);
 }
@@ -1822,7 +2083,7 @@ pub fn on_click(hwnd: HWND, x: i32, y: i32) {
     let mut sync_now = false;
     let mut open_settings_flag = false;
     // These will be populated inside the with_state closure and used after it returns
-    let mut complete_data: Option<(u64, String, bool)> = None;
+    let mut complete_data: Option<(u64, String)> = None;
     let mut postpone_data: Option<(u64, String, blink_core::Date, Option<u16>)> = None;
     let mut open_task_id: Option<String> = None;
     with_state(|st| {
@@ -2027,11 +2288,12 @@ pub fn on_click(hwnd: HWND, x: i32, y: i32) {
         if let Some((task, kind)) = action {
             match kind {
                 0 => {
-                    complete_data = Some((st.generation, task.id.clone(), task.recurring));
+                    complete_data = Some((st.generation, task.id.clone()));
                 }
                 1 => {
                     let new_date = st.today.add_days(1);
-                    postpone_data = Some((st.generation, task.id.clone(), new_date, task.due_minutes));
+                    postpone_data =
+                        Some((st.generation, task.id.clone(), new_date, task.due_minutes));
                 }
                 _ => {
                     open_task_id = Some(task.id.clone());
@@ -2039,8 +2301,8 @@ pub fn on_click(hwnd: HWND, x: i32, y: i32) {
             }
         }
     });
-    if let Some((generation, id, recurring)) = complete_data {
-        complete_task(hwnd, generation, id, recurring);
+    if let Some((generation, id)) = complete_data {
+        complete_task(hwnd, generation, id);
     }
     if let Some((generation, id, new_date, minutes)) = postpone_data {
         postpone_task(hwnd, generation, id, new_date, minutes);
@@ -2052,9 +2314,8 @@ pub fn on_click(hwnd: HWND, x: i32, y: i32) {
         with_state(refresh_settings);
     }
     if sync_now {
-        let (generation, token, tasks) = with_state(|st| {
-            (st.generation, st.sync_token.clone(), st.tasks.clone())
-        });
+        let (generation, token, tasks) =
+            with_state(|st| (st.generation, st.sync_token.clone(), st.tasks.clone()));
         trigger_sync(hwnd, generation, token, tasks);
     }
     if start_capture {
@@ -2105,7 +2366,6 @@ pub fn on_sync_event(hwnd: HWND) {
                 Event::Complete {
                     generation,
                     id,
-                    recurring,
                     result,
                 } => {
                     changed = true;
@@ -2115,12 +2375,14 @@ pub fn on_sync_event(hwnd: HWND) {
                     st.pending_complete.remove(&id);
                     match result {
                         Ok(()) => {
-                            if !recurring {
-                                st.tasks.retain(|t| t.id != id);
-                            }
+                            st.complete_flash = Some(id.clone());
+                            st.complete_flash_until =
+                                Some(Instant::now() + Duration::from_millis(650));
                             st.error = None;
                             persist_cache(st);
-                            need_sync = true;
+                            unsafe {
+                                SetTimer(Some(hwnd), TIMER_FEEDBACK, 50, None);
+                            }
                         }
                         Err(err) => {
                             set_banner_for_error(st, err);
@@ -2149,9 +2411,14 @@ pub fn on_sync_event(hwnd: HWND) {
                                 current.due = Some(new_date);
                                 current.due_minutes = minutes;
                             }
+                            // Flash feedback: show "Pospuesta a mañana"
+                            st.postpone_flash = Some(id.clone());
+                            st.postpone_flash_until = Some(Instant::now() + Duration::from_secs(3));
                             st.error = None;
                             persist_cache(st);
-                            need_sync = true;
+                            unsafe {
+                                SetTimer(Some(hwnd), TIMER_FEEDBACK, 50, None);
+                            }
                         }
                         Err(err) => {
                             set_banner_for_error(st, err);
@@ -2164,7 +2431,7 @@ pub fn on_sync_event(hwnd: HWND) {
                 }
                 Event::QuickAdd {
                     generation,
-                    text,
+                    input,
                     result,
                 } => {
                     changed = true;
@@ -2174,15 +2441,14 @@ pub fn on_sync_event(hwnd: HWND) {
                     st.quick_pending = false;
                     match result {
                         Ok(()) => {
-                            if st.quick_input.trim() == text {
-                                st.quick_input.clear();
-                            }
                             st.error = None;
                             st.quick_confirmation = Some("Tarea creada".to_string());
                             need_sync = true;
                         }
                         Err(err) => {
-                            // Keep the text in the input, show error in banner
+                            if st.quick_input.is_empty() {
+                                st.quick_input = input;
+                            }
                             set_banner_for_error(st, err);
                         }
                     }
@@ -2196,9 +2462,8 @@ pub fn on_sync_event(hwnd: HWND) {
         changed
     });
     if need_sync {
-        let (generation, token, tasks) = with_state(|st| {
-            (st.generation, st.sync_token.clone(), st.tasks.clone())
-        });
+        let (generation, token, tasks) =
+            with_state(|st| (st.generation, st.sync_token.clone(), st.tasks.clone()));
         trigger_sync(hwnd, generation, token, tasks);
     }
     if changed {
@@ -2234,6 +2499,7 @@ pub fn on_wheel(hwnd: HWND, delta: i32) {
 
 pub const TIMER_HOTKEY_CAPTURE: usize = 1;
 pub const TIMER_PERIODIC_SYNC: usize = 2;
+pub const TIMER_FEEDBACK: usize = 3;
 /// Resident background refresh: conservative so request volume stays low.
 pub const PERIODIC_SYNC_MS: u32 = 5 * 60 * 1000;
 
@@ -2313,10 +2579,41 @@ fn quick_add_has_date(text: &str) -> bool {
     let lower = text.to_lowercase();
     // Common Spanish date keywords
     let date_keywords = [
-        "hoy", "mañana", "pasado mañana",
-        "lunes", "martes", "miércoles", "miercoles", "jueves", "viernes", "sábado", "sabado", "domingo",
-        "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic",
-        "enero", "febrero", "marzo", "abril", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
+        "hoy",
+        "mañana",
+        "pasado mañana",
+        "lunes",
+        "martes",
+        "miércoles",
+        "miercoles",
+        "jueves",
+        "viernes",
+        "sábado",
+        "sabado",
+        "domingo",
+        "ene",
+        "feb",
+        "mar",
+        "abr",
+        "may",
+        "jun",
+        "jul",
+        "ago",
+        "sep",
+        "oct",
+        "nov",
+        "dic",
+        "enero",
+        "febrero",
+        "marzo",
+        "abril",
+        "junio",
+        "julio",
+        "agosto",
+        "septiembre",
+        "octubre",
+        "noviembre",
+        "diciembre",
     ];
     for kw in date_keywords {
         if lower.contains(kw) {
@@ -2335,19 +2632,21 @@ fn quick_add_has_date(text: &str) -> bool {
 
 fn submit_quick_add(hwnd: HWND) {
     let payload = with_state(|st| {
-        let mut text = st.quick_input.trim().to_string();
-        if text.is_empty() || st.quick_pending {
+        let input = st.quick_input.trim().to_string();
+        if input.is_empty() || st.quick_pending {
             return None;
         }
+        let mut text = input.clone();
         // If no date specified, default to today
         if !quick_add_has_date(&text) {
             text = format!("hoy {}", text);
         }
         st.quick_pending = true;
-        Some((st.generation, text))
+        st.quick_input.clear();
+        Some((st.generation, text, input))
     });
-    if let Some((generation, text)) = payload {
-        sync::spawn_quick_add(hwnd, generation, text);
+    if let Some((generation, text, input)) = payload {
+        sync::spawn_quick_add(hwnd, generation, text, input);
     }
     invalidate(hwnd);
 }

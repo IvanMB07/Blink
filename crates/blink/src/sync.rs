@@ -32,7 +32,6 @@ pub enum Event {
     Complete {
         generation: u64,
         id: String,
-        recurring: bool,
         result: Result<(), ApiError>,
     },
     Postpone {
@@ -44,7 +43,7 @@ pub enum Event {
     },
     QuickAdd {
         generation: u64,
-        text: String,
+        input: String,
         result: Result<(), ApiError>,
     },
 }
@@ -99,7 +98,7 @@ pub fn spawn_sync(
     true
 }
 
-pub fn spawn_complete(hwnd: HWND, generation: u64, id: String, recurring: bool) {
+pub fn spawn_complete(hwnd: HWND, generation: u64, id: String) {
     let raw = hwnd.0 as isize;
     thread::spawn(move || {
         let result = (|| {
@@ -111,7 +110,6 @@ pub fn spawn_complete(hwnd: HWND, generation: u64, id: String, recurring: bool) 
             Event::Complete {
                 generation,
                 id,
-                recurring,
                 result,
             },
         );
@@ -144,7 +142,7 @@ pub fn spawn_postpone(
     });
 }
 
-pub fn spawn_quick_add(hwnd: HWND, generation: u64, text: String) {
+pub fn spawn_quick_add(hwnd: HWND, generation: u64, text: String, input: String) {
     let raw = hwnd.0 as isize;
     thread::spawn(move || {
         let result = (|| {
@@ -155,7 +153,7 @@ pub fn spawn_quick_add(hwnd: HWND, generation: u64, text: String) {
             raw,
             Event::QuickAdd {
                 generation,
-                text,
+                input,
                 result,
             },
         );
