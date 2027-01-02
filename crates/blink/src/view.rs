@@ -124,8 +124,6 @@ enum Tab {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Control {
-    Back,
-    Gear,
     Refresh,
     TokenField,
     Save,
@@ -800,7 +798,6 @@ struct AccountGeom {
 }
 
 struct SettingsGeom {
-    back: RECT,
     account_label_y: i32,
     account: AccountGeom,
     atajo_label_y: i32,
@@ -878,7 +875,6 @@ fn settings_geom(lw: i32, s: &SettingsState) -> SettingsGeom {
     );
     let startup_msg = rect(left, inicio_label_y + 60, right, inicio_label_y + 76);
     SettingsGeom {
-        back: rect(18, 10, 86, 44),
         account_label_y,
         account,
         atajo_label_y,
@@ -893,9 +889,7 @@ fn settings_geom(lw: i32, s: &SettingsState) -> SettingsGeom {
 
 fn settings_control(g: &SettingsGeom, lx: i32, ly: i32) -> Option<Control> {
     let a = &g.account;
-    if point_in(g.back, lx, ly) {
-        Some(Control::Back)
-    } else if a.field.is_some_and(|r| point_in(r, lx, ly)) {
+    if a.field.is_some_and(|r| point_in(r, lx, ly)) {
         Some(Control::TokenField)
     } else if a.save.is_some_and(|r| point_in(r, lx, ly)) {
         Some(Control::Save)
@@ -983,25 +977,7 @@ unsafe fn draw_settings(p: &Painter, st: &State, lw: i32, lh: i32) {
     let g = settings_geom(lw, &st.settings);
     let hover = st.hover_control;
 
-    let back_color = if hover == Some(Control::Back) {
-        TEXT
-    } else {
-        MUTED
-    };
-    let cy = 27;
-    let ax = PAD + 6;
-    p.line(ax + 8, cy, ax, cy, back_color, 2);
-    p.line(ax + 5, cy - 5, ax, cy, back_color, 2);
-    p.line(ax + 5, cy + 5, ax, cy, back_color, 2);
-    p.text(
-        "Volver",
-        rect(36, 14, 84, 40),
-        back_color,
-        12,
-        false,
-        T_LEFT,
-    );
-    p.text("Ajustes", rect(92, 14, lw - 18, 40), TEXT, 19, true, T_LEFT);
+    p.text("Ajustes", rect(PAD, 10, lw - PAD, 40), TEXT, 19, true, T_LEFT);
     p.line(PAD, 50, lw - PAD, 50, BORDER, 1);
 
     draw_section_label(p, "CUENTA", lw, g.account_label_y);
@@ -1312,15 +1288,22 @@ unsafe fn draw_row(
             } else {
                 top + h / 2
             };
-            let mut text_right = lw - PAD - 6;
-            if task.priority.shows_dot() && !hovered {
-                p.circle(lw - PAD - 6, title_cy, 4, Some(ACCENT), ACCENT);
-                text_right = lw - PAD - 18;
+            // Reserve space on the right: priority dot (if high) + hover actions area
+            let has_priority_dot = task.priority.shows_dot();
+            let priority_dot_x = lw - PAD - 10;
+            let mut text_right = if has_priority_dot {
+                priority_dot_x - 8
+            } else {
+                lw - PAD - 6
+            };
+            // Draw priority dot (always visible for high priority, not just when not hovered)
+            if has_priority_dot {
+                p.circle(priority_dot_x, title_cy, 4, Some(ACCENT), ACCENT);
             }
             if hovered {
-                p.line(lw - PAD - 64, top + 9, lw - PAD - 64, bottom - 9, BORDER, 1);
-                let post_cx = lw - PAD - 48;
-                let open_cx = lw - PAD - 22;
+                p.line(lw - PAD - 70, top + 9, lw - PAD - 70, bottom - 9, BORDER, 1);
+                let post_cx = lw - PAD - 54;
+                let open_cx = lw - PAD - 28;
                 p.circle(post_cx, title_cy, 7, None, MUTED);
                 p.line(post_cx, title_cy, post_cx, title_cy - 4, MUTED, 1);
                 p.line(post_cx, title_cy, post_cx + 3, title_cy, MUTED, 1);
@@ -1328,10 +1311,7 @@ unsafe fn draw_row(
                 p.line(ax - 4, title_cy + 4, ax + 4, title_cy - 4, MUTED, 1);
                 p.line(ax, title_cy - 4, ax + 4, title_cy - 4, MUTED, 1);
                 p.line(ax + 4, title_cy - 4, ax + 4, title_cy, MUTED, 1);
-                if task.priority.shows_dot() {
-                    p.circle(lw - PAD - 78, title_cy, 4, Some(ACCENT), ACCENT);
-                }
-                text_right = lw - PAD - 68;
+                text_right = lw - PAD - 74;
             }
             let title_rect = if when.is_some() {
                 rect(PAD + 26, top + 5, text_right, top + 27)
@@ -1407,19 +1387,6 @@ unsafe fn draw(p: &Painter, st: &State, lw: i32, lh: i32) {
         false,
         T_CENTER,
     );
-    let gear_color = if st.hover_control == Some(Control::Gear) {
-        TEXT
-    } else {
-        MUTED
-    };
-    let gx = lw - PAD - 10;
-    let gy = 22;
-    for (i, off) in [-5, 0, 5].iter().enumerate() {
-        let line_y = gy + off;
-        p.line(gx - 7, line_y, gx + 7, line_y, gear_color, 1);
-        let knob_x = gx + [-2, 3, -1][i];
-        p.circle(knob_x, line_y, 2, Some(gear_color), gear_color);
-    }
     let tabs = [
         (Tab::Today, "Hoy"),
         (Tab::Upcoming, "Próximo"),
@@ -1724,9 +1691,7 @@ pub fn on_mouse_move(hwnd: HWND, x: i32, y: i32) {
             return changed;
         }
         let mut control = None;
-        if point_in(rect(lw - PAD - 30, 8, lw - PAD, 40), lx, ly) {
-            control = Some(Control::Gear);
-        } else if point_in(rect(lw - 66, 8, lw - 30, 40), lx, ly) {
+        if point_in(rect(lw - 66, 8, lw - 30, 40), lx, ly) {
             control = Some(Control::Refresh);
         } else if let Some(banner) = st.error {
             let bg = banner_geom(lw, banner);
@@ -1863,16 +1828,6 @@ pub fn on_click(hwnd: HWND, x: i32, y: i32) {
                 st.settings.hotkey_capture = false;
             }
             match ctrl {
-                Some(Control::Back) => {
-                    st.settings_open = false;
-                    st.settings.token_input.clear();
-                    st.settings.token_editing = false;
-                    st.settings.token_focus = false;
-                    st.settings.token_status = None;
-                    st.settings.hotkey_capture = false;
-                    st.settings.hotkey_message = None;
-                    st.hover_control = None;
-                }
                 Some(Control::TokenField) => {
                     st.settings.token_focus = true;
                 }
@@ -1958,16 +1913,20 @@ pub fn on_click(hwnd: HWND, x: i32, y: i32) {
                         if ok { None } else { Some("No se pudo cambiar") };
                 }
                 _ => {
+                    // Click outside any control in settings: close settings
+                    st.settings_open = false;
+                    st.settings.token_input.clear();
+                    st.settings.token_editing = false;
                     st.settings.token_focus = false;
+                    st.settings.token_status = None;
+                    st.settings.hotkey_capture = false;
+                    st.settings.hotkey_message = None;
+                    st.hover_control = None;
                 }
             }
             return;
         }
         st.quick_focus = false;
-        if point_in(rect(lw - PAD - 30, 8, lw - PAD, 40), lx, ly) {
-            refresh_settings(st);
-            return;
-        }
         if point_in(rect(lw - 66, 8, lw - 30, 40), lx, ly) {
             sync_now = true;
             return;
@@ -2319,11 +2278,41 @@ pub fn poll_hotkey_capture(hwnd: HWND) -> bool {
     false
 }
 
+/// Checks if the quick-add text contains a date/time reference.
+/// Returns true if the text appears to specify a date (today, tomorrow, weekday, or explicit date).
+fn quick_add_has_date(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    // Common Spanish date keywords
+    let date_keywords = [
+        "hoy", "mañana", "pasado mañana",
+        "lunes", "martes", "miércoles", "miercoles", "jueves", "viernes", "sábado", "sabado", "domingo",
+        "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic",
+        "enero", "febrero", "marzo", "abril", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
+    ];
+    for kw in date_keywords {
+        if lower.contains(kw) {
+            return true;
+        }
+    }
+    // Check for explicit date patterns like "dd/mm", "dd-mm", "yyyy-mm-dd"
+    if lower.chars().any(|c| c.is_ascii_digit()) {
+        // Simple heuristic: if there are digits and separators, likely a date
+        if lower.contains('/') || lower.contains('-') {
+            return true;
+        }
+    }
+    false
+}
+
 fn submit_quick_add(hwnd: HWND) {
     let payload = with_state(|st| {
-        let text = st.quick_input.trim().to_string();
+        let mut text = st.quick_input.trim().to_string();
         if text.is_empty() || st.quick_pending {
             return None;
+        }
+        // If no date specified, default to today
+        if !quick_add_has_date(&text) {
+            text = format!("hoy {}", text);
         }
         st.quick_pending = true;
         Some((st.generation, text))
@@ -2370,9 +2359,19 @@ pub fn on_keydown(hwnd: HWND, vk: u16) -> bool {
                 || (st.settings_open && (st.settings.token_focus || st.settings.hotkey_capture));
             if !st.settings_open {
                 st.quick_focus = false;
-            } else {
+            } else if st.settings.token_focus || st.settings.hotkey_capture {
                 st.settings.token_focus = false;
                 st.settings.hotkey_capture = false;
+            } else {
+                // Close settings on Esc when no input focus
+                st.settings_open = false;
+                st.settings.token_input.clear();
+                st.settings.token_editing = false;
+                st.settings.token_focus = false;
+                st.settings.token_status = None;
+                st.settings.hotkey_capture = false;
+                st.settings.hotkey_message = None;
+                st.hover_control = None;
             }
             had
         });

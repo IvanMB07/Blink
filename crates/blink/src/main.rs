@@ -44,15 +44,52 @@ fn main() {
 
 #[cfg(windows)]
 unsafe fn run() {
+    use std::panic;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    // Panic hook: write to %APPDATA%\Blink\blink.log so crashes are never silent.
+    panic::set_hook(Box::new(|info| {
+        let mut msg = String::new();
+        if let Some(s) = info.payload().downcast_ref::<&str>() {
+            msg.push_str(s);
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            msg.push_str(s);
+        } else {
+            msg.push_str("unknown panic");
+        }
+        if let Some(loc) = info.location() {
+            msg.push_str(&format!(" at {}:{}", loc.file(), loc.line()));
+        }
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let line = format!("[{}] PANIC: {}\n", timestamp, msg);
+        if let Ok(log_path) = log_path() {
+            if let Some(parent) = log_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log_path)
+                .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+        }
+    }));
+
+    fn log_path() -> Result<PathBuf, ()> {
+        std::env::var_os("APPDATA")
+            .map(|p| PathBuf::from(p).join("Blink").join("blink.log"))
+            .ok_or(())
+    }
+
     use windows::core::w;
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::CreateMutexW;
-    use windows::Win32::UI::HiDpi::{
-        SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-    };
-    use windows::Win32::UI::WindowsAndMessaging::{
-        DispatchMessageW, GetMessageW, TranslateMessage, MB_ICONERROR, MB_ICONWARNING, MSG,
-    };
+    use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+    use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, TranslateMessage, MB_ICONERROR, MB_ICONWARNING, MSG};
 
     // Single instance. `Local\` = per logon session. An Err here is in
     // practice ACCESS_DENIED on a mutex made by an elevated instance, which
@@ -79,8 +116,7 @@ unsafe fn run() {
         if hotkey == fallback || panel::register_hotkey(hwnd, fallback).is_err() {
             util::message_box(
                 &format!(
-                    "No se pudo registrar {} (otra aplicación lo usa). \
-                     Blink sigue disponible desde el icono de la bandeja.",
+                    "No se pudo registrar {} (otra aplicación lo usa). Blink sigue disponible desde el icono de la bandeja.",
                     hotkey.label()
                 ),
                 MB_ICONWARNING,
